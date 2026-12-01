@@ -14,10 +14,12 @@ from typing import Any, Optional
 
 import canvas_client
 import db
+import discord_digest
 
 ROOT_DIR = Path(__file__).resolve().parent
 STATIC_DIR = ROOT_DIR / "static"
 SYNC_LOCK = threading.Lock()
+DIGEST_LOCK = threading.Lock()
 
 SESSION_COOKIE_NAME = "ct_session"
 SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
@@ -83,6 +85,106 @@ def perform_canvas_sync() -> dict[str, Any]:
             return {"ok": False, "error": err_msg, "synced_at": now}
 
 
+def _truthy_param(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def perform_discord_digest(
+    manual: bool = False,
+    dry_run: bool = False,
+    skip_sync: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    with DIGEST_LOCK:
+        webhook_url, _ = discord_digest.get_discord_config()
+        sydney_tz = discord_digest.get_sydney_tz()
+        today_syd = discord_digest.datetime.now(discord_digest.timezone.utc).astimezone(sydney_tz).date().isoformat()
+
+        if not manual and not dry_run:
+            last_date = db.get_meta_map().get("last_discord_digest_sydney_date", "")
+            if last_date == today_syd:
+                return 200, {
+                    "ok": True,
+                    "skipped": True,
+                    "sent": False,
+                    "sydney_date": today_syd,
+                    "reason": f"Automatic Discord digest already sent for {today_syd} (Australia/Sydney).",
+                }
+
+        sync_result: dict[str, Any]
+        if skip_sync:
+            sync_result = {"ok": True, "skipped": True}
+        else:
+            sync_result = perform_canvas_sync()
+            if not sync_result.get("ok") and not dry_run:
+                return 502, {
+                    "ok": False,
+                    "sent": False,
+                    "error": f"Live Canvas sync failed: {sync_result.get('error', 'Unknown error')}",
+                    "sync": sync_result,
+                }
+
+        dashboard = db.get_dashboard_data()
+        digest = discord_digest.build_discord_digest_payload(
+            dashboard["items"],
+            is_manual_test=manual,
+        )
+
+        if dry_run:
+            return 200, {
+                "ok": True,
+                "dry_run": True,
+                "sent": False,
+                "manual": manual,
+                "webhook_configured": bool(webhook_url),
+                "sync": sync_result,
+                **digest,
+            }
+
+        if not webhook_url:
+            return 400, {
+                "ok": False,
+                "sent": False,
+                "error": "DISCORD_WEBHOOK_URL is not configured. Add it to your environment variables or .env file.",
+                "sydney_date": digest["sydney_date"],
+                "counts": digest["counts"],
+            }
+
+        try:
+            post_res = discord_digest.post_to_discord_webhook(webhook_url, digest["payload"])
+        except Exception as exc:
+            return 502, {
+                "ok": False,
+                "sent": False,
+                "error": str(exc),
+                "sydney_date": digest["sydney_date"],
+                "counts": digest["counts"],
+            }
+
+        now_iso = db.utc_now_iso()
+        if manual:
+            db.set_meta("last_discord_digest_test_at", now_iso)
+        else:
+            db.set_meta("last_discord_digest_sydney_date", digest["sydney_date"])
+            db.set_meta("last_discord_digest_sent_at", now_iso)
+
+        return 200, {
+            "ok": True,
+            "dry_run": False,
+            "sent": True,
+            "manual": manual,
+            "discord_status": post_res.get("status", 204),
+            "sydney_date": digest["sydney_date"],
+            "sydney_time": digest["sydney_time"],
+            "counts": digest["counts"],
+            "all_clear": digest["all_clear"],
+            "sync": sync_result,
+        }
+
+
 class CanvasTrackerHandler(BaseHTTPRequestHandler):
     server_version = "CanvasTracker/1.1"
 
@@ -122,6 +224,87 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             )
             return False
         return True
+
+    def _extract_cron_secret(self, query_params: dict[str, list[str]]) -> str:
+        # 1. Query parameter: ?secret=...
+        q_secret = (query_params.get("secret") or [""])[0].strip()
+        if q_secret:
+            return q_secret
+        # 2. Header: Authorization: Bearer <CRON_SECRET>
+        auth_header = (self.headers.get("Authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            return auth_header[7:].strip()
+        # 3. Optional header: X-Cron-Secret
+        return (self.headers.get("X-Cron-Secret") or "").strip()
+
+    def _authorize_digest_request(
+        self,
+        query_params: dict[str, list[str]],
+        body: Optional[dict[str, Any]] = None,
+    ) -> tuple[bool, bool]:
+        """Returns (authorized, is_cron_auth). Allows cron secret without web UI password."""
+        _, cron_secret = discord_digest.get_discord_config()
+        provided_secret = self._extract_cron_secret(query_params)
+
+        if provided_secret:
+            if cron_secret and hmac.compare_digest(provided_secret, cron_secret):
+                return True, True
+            return False, False
+
+        auth_enabled, authed = self._is_authenticated()
+        if auth_enabled:
+            return authed, False
+
+        # Local mode (no APP_PASSWORD): allow if CRON_SECRET isn't set,
+        # or if it's a direct loopback manual test POST from the local UI.
+        if not cron_secret:
+            return True, False
+
+        is_local_loopback = (
+            not self.headers.get("X-Forwarded-For")
+            and self.client_address[0] in ("127.0.0.1", "::1")
+        )
+        if is_local_loopback and body and _truthy_param(body.get("manual")):
+            return True, False
+
+        return False, False
+
+    def _handle_discord_digest(
+        self,
+        parsed: urllib.parse.ParseResult,
+        body: Optional[dict[str, Any]] = None,
+    ) -> None:
+        query_params = urllib.parse.parse_qs(parsed.query)
+        authorized, is_cron_auth = self._authorize_digest_request(query_params, body=body)
+        if not authorized:
+            self._send_json(
+                {
+                    "error": "Unauthorized. Provide a valid ?secret=..., Authorization: Bearer <CRON_SECRET>, or sign in to the web UI.",
+                },
+                status=HTTPStatus.UNAUTHORIZED,
+            )
+            return
+
+        payload_body = body or {}
+        q_first = lambda k: (query_params.get(k) or [None])[0]
+        dry_run = _truthy_param(q_first("dry_run")) or _truthy_param(payload_body.get("dry_run"))
+        skip_sync = _truthy_param(q_first("skip_sync")) or _truthy_param(payload_body.get("skip_sync"))
+
+        # Manual test button or explicit ?force=1 / ?manual=1 bypasses same-day dedup
+        manual = (
+            _truthy_param(q_first("manual"))
+            or _truthy_param(q_first("force"))
+            or _truthy_param(payload_body.get("manual"))
+            or _truthy_param(payload_body.get("force"))
+            or (not is_cron_auth and self.command == "POST" and "manual" not in payload_body and "force" not in payload_body and q_first("manual") is None and q_first("force") is None)
+        )
+
+        status_code, result = perform_discord_digest(
+            manual=manual,
+            dry_run=dry_run,
+            skip_sync=skip_sync,
+        )
+        self._send_json(result, status=status_code)
 
     def _send_json(
         self,
@@ -199,13 +382,20 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             base_url, token = canvas_client.get_canvas_config()
+            webhook_url, cron_secret = discord_digest.get_discord_config()
             self._send_json(
                 {
                     "ok": True,
                     "canvas_configured": bool(base_url and token),
                     "auth_enabled": bool(get_app_password()),
+                    "discord_configured": bool(webhook_url),
+                    "cron_secret_configured": bool(cron_secret),
                 }
             )
+            return
+
+        if path == "/api/digest/discord":
+            self._handle_discord_digest(parsed)
             return
 
         if path == "/api/auth/status":
@@ -217,8 +407,10 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
             base_url, _ = canvas_client.get_canvas_config()
+            webhook_url, _ = discord_digest.get_discord_config()
             data = db.get_dashboard_data()
             data["canvas_base_url"] = base_url
+            data["discord_configured"] = bool(webhook_url)
             self._send_json(data)
             return
 
@@ -288,14 +480,20 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/digest/discord":
+            self._handle_discord_digest(parsed, body=body)
+            return
+
         if not self._require_auth():
             return
 
         if path == "/api/sync":
             result = perform_canvas_sync()
             base_url, _ = canvas_client.get_canvas_config()
+            webhook_url, _ = discord_digest.get_discord_config()
             dashboard = db.get_dashboard_data()
             dashboard["canvas_base_url"] = base_url
+            dashboard["discord_configured"] = bool(webhook_url)
             status_code = 200 if result["ok"] else 502
             self._send_json({"sync": result, "dashboard": dashboard}, status=status_code)
             return

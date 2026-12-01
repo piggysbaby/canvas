@@ -15,6 +15,8 @@ const state = {
   firedAlerts: new Set(),
   meta: {},
   canvasBaseUrl: "",
+  discordConfigured: false,
+  sendingDigest: false,
   filters: {
     source: "all",
     course: "all",
@@ -79,6 +81,8 @@ const el = {
   markAllReadBtn: document.getElementById("markAllReadBtn"),
   clearNotifsBtn: document.getElementById("clearNotifsBtn"),
   notifList: document.getElementById("notifList"),
+  discordDigestStatus: document.getElementById("discordDigestStatus"),
+  sendDiscordDigestBtn: document.getElementById("sendDiscordDigestBtn"),
 
   editModalBackdrop: document.getElementById("editModalBackdrop"),
   closeEditModalBtn: document.getElementById("closeEditModalBtn"),
@@ -228,9 +232,13 @@ function applyDashboardData(data) {
   state.firedAlerts = new Set(data.fired_alerts || []);
   state.meta = data.meta || {};
   state.canvasBaseUrl = data.canvas_base_url || "";
+  if (typeof data.discord_configured === "boolean") {
+    state.discordConfigured = data.discord_configured;
+  }
 
   populateCourseDropdowns();
   renderSyncStatus();
+  renderDiscordStatus();
   renderDashboard();
   renderNotifications();
 }
@@ -979,6 +987,46 @@ async function sendTestNotification() {
   });
 }
 
+function renderDiscordStatus() {
+  if (!el.discordDigestStatus) return;
+  if (!state.discordConfigured) {
+    el.discordDigestStatus.textContent = "Webhook not configured — set DISCORD_WEBHOOK_URL in env";
+    return;
+  }
+  const lastAuto = state.meta.last_discord_digest_sent_at;
+  const lastTest = state.meta.last_discord_digest_test_at;
+  const latest = [lastAuto, lastTest].filter(Boolean).sort().pop();
+  el.discordDigestStatus.textContent = latest
+    ? `Webhook ready · Last sent ${formatAgo(latest)}`
+    : "Webhook ready · Click below to test in Discord";
+}
+
+async function sendTestDiscordDigest() {
+  if (state.sendingDigest || !el.sendDiscordDigestBtn) return;
+  state.sendingDigest = true;
+  el.sendDiscordDigestBtn.disabled = true;
+  el.sendDiscordDigestBtn.textContent = "Sending to Discord…";
+
+  try {
+    const res = await apiFetch("/api/digest/discord", {
+      method: "POST",
+      body: JSON.stringify({ manual: true }),
+    });
+    const c = res.counts || {};
+    const summary = res.all_clear
+      ? "All clear for today! Digest sent to Discord."
+      : `${c.overdue || 0} overdue · ${c.due_today || 0} today · ${c.due_tomorrow || 0} tomorrow · ${c.next_7_days || 0} next 7d`;
+    showToast("Discord Digest Sent", summary, "success");
+    await loadDashboard();
+  } catch (err) {
+    showToast("Discord Digest Failed", err.message, "overdue");
+  } finally {
+    state.sendingDigest = false;
+    el.sendDiscordDigestBtn.disabled = false;
+    el.sendDiscordDigestBtn.textContent = "Send Test Discord Digest";
+  }
+}
+
 function renderNotifications() {
   if (state.unreadCount > 0) {
     el.notifBadge.textContent = state.unreadCount > 99 ? "99+" : String(state.unreadCount);
@@ -1024,6 +1072,7 @@ function renderNotifications() {
 
 function openDrawer() {
   updatePermissionUI();
+  renderDiscordStatus();
   el.drawerBackdrop.classList.remove("hidden");
   el.notifDrawer.classList.add("open");
   el.notifDrawer.setAttribute("aria-hidden", "false");
@@ -1054,6 +1103,9 @@ function bindEvents() {
 
   el.testNotifTopBtn.addEventListener("click", sendTestNotification);
   el.testNotifDrawerBtn.addEventListener("click", sendTestNotification);
+  if (el.sendDiscordDigestBtn) {
+    el.sendDiscordDigestBtn.addEventListener("click", sendTestDiscordDigest);
+  }
   el.notifBellBtn.addEventListener("click", openDrawer);
   el.closeDrawerBtn.addEventListener("click", closeDrawer);
   el.drawerBackdrop.addEventListener("click", closeDrawer);

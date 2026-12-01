@@ -1019,6 +1019,50 @@ a.task-title:hover {
   margin-left: auto;
 }
 
+.discord-digest-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.discord-digest-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.discord-digest-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.discord-digest-title svg {
+  color: #5865f2;
+  flex-shrink: 0;
+}
+
+.discord-digest-status {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.btn-discord {
+  background: #5865f2;
+  color: #fff;
+  width: 100%;
+}
+
+.btn-discord:hover:not(:disabled) {
+  background: #4752c4;
+}
+
 .drawer-body {
   flex: 1;
   overflow-y: auto;
