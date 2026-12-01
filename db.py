@@ -1,0 +1,492 @@
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+DB_PATH = Path(__file__).resolve().parent / "canvas_tracker.db"
+
+COURSE_PALETTE = [
+    "#2563eb",  # Royal Blue
+    "#7c3aed",  # Violet
+    "#0891b2",  # Cyan
+    "#059669",  # Emerald
+    "#d97706",  # Amber
+    "#db2777",  # Pink
+    "#4f46e5",  # Indigo
+    "#0d9488",  # Teal
+    "#ea580c",  # Orange
+    "#9333ea",  # Purple
+]
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def course_color(course_id: str) -> str:
+    total = sum(ord(ch) * (idx + 1) for idx, ch in enumerate(str(course_id)))
+    return COURSE_PALETTE[total % len(COURSE_PALETTE)]
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS courses (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                course_code TEXT DEFAULT '',
+                color TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS canvas_items (
+                id TEXT PRIMARY KEY,
+                canvas_id TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                course_id TEXT,
+                course_name TEXT DEFAULT '',
+                title TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                due_at TEXT,
+                html_url TEXT DEFAULT '',
+                points_possible REAL,
+                canvas_submitted INTEGER NOT NULL DEFAULT 0,
+                submission_state TEXT DEFAULT '',
+                local_completed INTEGER,
+                muted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS custom_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                notes TEXT DEFAULT '',
+                due_at TEXT,
+                course_id TEXT,
+                course_name TEXT DEFAULT '',
+                completed INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_key TEXT NOT NULL,
+                alert_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                due_at TEXT,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(task_key, alert_type)
+            );
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            );
+            """
+        )
+
+
+def set_meta(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_meta (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+
+def get_meta_map() -> dict[str, str]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT key, value FROM app_meta").fetchall()
+    return {row["key"]: row["value"] for row in rows}
+
+
+def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]]) -> dict[str, int]:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        existing_courses = {
+            row["id"]: row["color"]
+            for row in conn.execute("SELECT id, color FROM courses").fetchall()
+        }
+        active_course_ids = []
+        for c in courses:
+            cid = str(c["id"])
+            active_course_ids.append(cid)
+            color = existing_courses.get(cid) or course_color(cid)
+            conn.execute(
+                """
+                INSERT INTO courses (id, name, course_code, color, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    course_code = excluded.course_code,
+                    updated_at = excluded.updated_at
+                """,
+                (cid, c["name"], c.get("course_code", ""), color, now),
+            )
+
+        if active_course_ids:
+            placeholders = ",".join("?" for _ in active_course_ids)
+            conn.execute(f"DELETE FROM courses WHERE id NOT IN ({placeholders})", active_course_ids)
+        else:
+            conn.execute("DELETE FROM courses")
+
+        synced_item_ids = []
+        for item in items:
+            iid = str(item["id"])
+            synced_item_ids.append(iid)
+            # Check if due_at changed so reminders can re-trigger if teacher rescheduled
+            prev = conn.execute(
+                "SELECT due_at FROM canvas_items WHERE id = ?", (iid,)
+            ).fetchone()
+            if prev and prev["due_at"] != item.get("due_at"):
+                conn.execute(
+                    "DELETE FROM notifications WHERE task_key = ? AND alert_type IN ('24h', '1h', 'overdue')",
+                    (f"canvas:{iid}",),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO canvas_items (
+                    id, canvas_id, item_type, course_id, course_name, title,
+                    description, due_at, html_url, points_possible,
+                    canvas_submitted, submission_state, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    canvas_id = excluded.canvas_id,
+                    item_type = excluded.item_type,
+                    course_id = excluded.course_id,
+                    course_name = excluded.course_name,
+                    title = excluded.title,
+                    description = excluded.description,
+                    due_at = excluded.due_at,
+                    html_url = excluded.html_url,
+                    points_possible = excluded.points_possible,
+                    canvas_submitted = excluded.canvas_submitted,
+                    submission_state = excluded.submission_state,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    iid,
+                    str(item["canvas_id"]),
+                    item["item_type"],
+                    str(item["course_id"]) if item.get("course_id") is not None else None,
+                    item.get("course_name", ""),
+                    item["title"],
+                    item.get("description", ""),
+                    item.get("due_at"),
+                    item.get("html_url", ""),
+                    item.get("points_possible"),
+                    1 if item.get("canvas_submitted") else 0,
+                    item.get("submission_state", ""),
+                    now,
+                ),
+            )
+
+        if synced_item_ids:
+            placeholders = ",".join("?" for _ in synced_item_ids)
+            conn.execute(f"DELETE FROM canvas_items WHERE id NOT IN ({placeholders})", synced_item_ids)
+        else:
+            conn.execute("DELETE FROM canvas_items")
+
+    return {"courses": len(courses), "items": len(items)}
+
+
+def get_dashboard_data() -> dict[str, Any]:
+    with get_conn() as conn:
+        course_rows = conn.execute(
+            "SELECT id, name, course_code, color, updated_at FROM courses ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        courses = [dict(r) for r in course_rows]
+        color_by_course = {c["id"]: c["color"] for c in courses}
+        name_by_course = {c["id"]: c["name"] for c in courses}
+
+        canvas_rows = conn.execute(
+            """
+            SELECT * FROM canvas_items
+            ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC
+            """
+        ).fetchall()
+
+        custom_rows = conn.execute(
+            """
+            SELECT * FROM custom_tasks
+            ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, id DESC
+            """
+        ).fetchall()
+
+        notif_rows = conn.execute(
+            """
+            SELECT id, task_key, alert_type, title, message, due_at, created_at, read_at
+            FROM notifications
+            WHERE dismissed = 0
+            ORDER BY created_at DESC, id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+
+        fired_rows = conn.execute(
+            "SELECT task_key, alert_type FROM notifications WHERE alert_type IN ('24h', '1h', 'overdue')"
+        ).fetchall()
+
+        meta = {
+            r["key"]: r["value"]
+            for r in conn.execute("SELECT key, value FROM app_meta").fetchall()
+        }
+
+    items: list[dict[str, Any]] = []
+    for r in canvas_rows:
+        cid = r["course_id"]
+        local_override = r["local_completed"]
+        completed = bool(r["canvas_submitted"]) if local_override is None else bool(local_override)
+        items.append(
+            {
+                "task_key": f"canvas:{r['id']}",
+                "id": r["id"],
+                "source": "canvas",
+                "item_type": r["item_type"],
+                "course_id": cid,
+                "course_name": r["course_name"] or (name_by_course.get(cid, "") if cid else ""),
+                "course_color": color_by_course.get(cid, "#2563eb") if cid else "#2563eb",
+                "title": r["title"],
+                "notes": r["description"] or "",
+                "due_at": r["due_at"],
+                "html_url": r["html_url"] or "",
+                "points_possible": r["points_possible"],
+                "canvas_submitted": bool(r["canvas_submitted"]),
+                "submission_state": r["submission_state"] or "",
+                "local_completed": None if local_override is None else bool(local_override),
+                "completed": completed,
+                "muted": bool(r["muted"]),
+            }
+        )
+
+    for r in custom_rows:
+        cid = r["course_id"]
+        items.append(
+            {
+                "task_key": f"custom:{r['id']}",
+                "id": r["id"],
+                "source": "custom",
+                "item_type": "custom",
+                "course_id": cid,
+                "course_name": (name_by_course.get(cid) if cid and cid in name_by_course else r["course_name"]) or "",
+                "course_color": color_by_course.get(cid, "#7c3aed") if cid else "#7c3aed",
+                "title": r["title"],
+                "notes": r["notes"] or "",
+                "due_at": r["due_at"],
+                "html_url": "",
+                "points_possible": None,
+                "canvas_submitted": False,
+                "submission_state": "",
+                "local_completed": None,
+                "completed": bool(r["completed"]),
+                "muted": bool(r["muted"]),
+                "created_at": r["created_at"],
+            }
+        )
+
+    notifications = [dict(r) for r in notif_rows]
+    fired_alerts = [f"{r['task_key']}|{r['alert_type']}" for r in fired_rows]
+    unread_count = sum(1 for n in notifications if not n["read_at"])
+
+    return {
+        "courses": courses,
+        "items": items,
+        "notifications": notifications,
+        "unread_count": unread_count,
+        "fired_alerts": fired_alerts,
+        "meta": meta,
+    }
+
+
+def create_custom_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    now = utc_now_iso()
+    created: list[dict[str, Any]] = []
+    with get_conn() as conn:
+        course_names = {
+            r["id"]: r["name"]
+            for r in conn.execute("SELECT id, name FROM courses").fetchall()
+        }
+        for t in tasks:
+            title = (t.get("title") or "").strip()
+            if not title:
+                continue
+            cid = t.get("course_id")
+            cid_str = str(cid).strip() if cid not in (None, "") else None
+            cname = (t.get("course_name") or "").strip()
+            if cid_str and cid_str in course_names:
+                cname = course_names[cid_str]
+            notes = (t.get("notes") or "").strip()
+            due_at = t.get("due_at") or None
+            cur = conn.execute(
+                """
+                INSERT INTO custom_tasks (title, notes, due_at, course_id, course_name, completed, muted, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)
+                """,
+                (title, notes, due_at, cid_str, cname, now, now),
+            )
+            row = conn.execute("SELECT * FROM custom_tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
+            created.append(dict(row))
+    return created
+
+
+def update_custom_task(task_id: int, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM custom_tasks WHERE id = ?", (task_id,)).fetchone()
+        if not existing:
+            return None
+
+        title = updates["title"].strip() if "title" in updates and isinstance(updates["title"], str) else existing["title"]
+        notes = updates["notes"].strip() if "notes" in updates and isinstance(updates["notes"], str) else existing["notes"]
+        due_at = updates["due_at"] if "due_at" in updates else existing["due_at"]
+        if due_at == "":
+            due_at = None
+
+        course_id = existing["course_id"]
+        course_name = existing["course_name"]
+        if "course_id" in updates:
+            raw_cid = updates["course_id"]
+            course_id = str(raw_cid).strip() if raw_cid not in (None, "") else None
+            if course_id:
+                crow = conn.execute("SELECT name FROM courses WHERE id = ?", (course_id,)).fetchone()
+                course_name = crow["name"] if crow else (updates.get("course_name") or "")
+            else:
+                course_name = (updates.get("course_name") or "").strip()
+        elif "course_name" in updates:
+            course_name = (updates["course_name"] or "").strip()
+
+        completed = (
+            (1 if updates["completed"] else 0)
+            if "completed" in updates
+            else existing["completed"]
+        )
+        muted = (
+            (1 if updates["muted"] else 0)
+            if "muted" in updates
+            else existing["muted"]
+        )
+
+        # If due date changed, reset fired reminders so new ones can fire
+        if due_at != existing["due_at"]:
+            conn.execute(
+                "DELETE FROM notifications WHERE task_key = ? AND alert_type IN ('24h', '1h', 'overdue')",
+                (f"custom:{task_id}",),
+            )
+
+        conn.execute(
+            """
+            UPDATE custom_tasks
+            SET title = ?, notes = ?, due_at = ?, course_id = ?, course_name = ?,
+                completed = ?, muted = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (title, notes, due_at, course_id, course_name, completed, muted, now, task_id),
+        )
+        row = conn.execute("SELECT * FROM custom_tasks WHERE id = ?", (task_id,)).fetchone()
+        return dict(row)
+
+
+def delete_custom_task(task_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM custom_tasks WHERE id = ?", (task_id,))
+        conn.execute("DELETE FROM notifications WHERE task_key = ?", (f"custom:{task_id}",))
+        return cur.rowcount > 0
+
+
+def update_canvas_item(item_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        existing = conn.execute("SELECT * FROM canvas_items WHERE id = ?", (item_id,)).fetchone()
+        if not existing:
+            return None
+
+        local_completed = existing["local_completed"]
+        if "completed" in updates:
+            val = updates["completed"]
+            if val is None:
+                local_completed = None
+            else:
+                desired = 1 if val else 0
+                # If matching Canvas state, store None so future Canvas updates still flow
+                local_completed = None if desired == existing["canvas_submitted"] else desired
+        elif "local_completed" in updates:
+            val = updates["local_completed"]
+            local_completed = None if val is None else (1 if val else 0)
+
+        muted = (
+            (1 if updates["muted"] else 0)
+            if "muted" in updates
+            else existing["muted"]
+        )
+
+        conn.execute(
+            """
+            UPDATE canvas_items
+            SET local_completed = ?, muted = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (local_completed, muted, now, item_id),
+        )
+        row = conn.execute("SELECT * FROM canvas_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row)
+
+
+def record_notification(
+    task_key: str,
+    alert_type: str,
+    title: str,
+    message: str,
+    due_at: Optional[str] = None,
+) -> tuple[bool, Optional[dict[str, Any]]]:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO notifications (task_key, alert_type, title, message, due_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (task_key, alert_type, title, message, due_at, now),
+        )
+        created = cur.rowcount > 0
+        if created:
+            row = conn.execute("SELECT * FROM notifications WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return True, dict(row)
+        return False, None
+
+
+def mark_notifications_read(notif_id: Optional[int] = None, mark_all: bool = False) -> None:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        if mark_all:
+            conn.execute("UPDATE notifications SET read_at = ? WHERE read_at IS NULL AND dismissed = 0", (now,))
+        elif notif_id is not None:
+            conn.execute("UPDATE notifications SET read_at = ? WHERE id = ?", (now, notif_id))
+
+
+def clear_notifications() -> None:
+    now = utc_now_iso()
+    with get_conn() as conn:
+        # Soft-dismiss so fired dedup keys stay intact for 24h/1h/overdue alerts
+        conn.execute("UPDATE notifications SET dismissed = 1, read_at = COALESCE(read_at, ?) WHERE dismissed = 0", (now,))
+        # Hard-delete old test alerts to keep table tidy
+        conn.execute("DELETE FROM notifications WHERE alert_type = 'test' AND dismissed = 1")

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canvas Tracker — Unified Homework & Assignment Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="18" rx="3"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+              <path d="M9 16l2 2 4-4"></path>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <h1>Canvas Tracker</h1>
+            <div class="sync-status" id="syncStatus">Loading cached tasks…</div>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-primary" id="syncBtn" title="Fetch latest courses and assignments from Canvas">
+            <svg class="icon-spin-target" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+            <span>Sync Canvas</span>
+          </button>
+
+          <button type="button" class="btn btn-secondary" id="testNotifTopBtn" title="Send a test desktop and in-app notification">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+            <span class="hide-sm">Test Notification</span>
+          </button>
+
+          <button type="button" class="icon-btn notif-bell-btn" id="notifBellBtn" aria-label="Open notifications" title="Notifications">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+            <span class="notif-badge hidden" id="notifBadge">0</span>
+          </button>
+
+          <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle dark mode" title="Toggle light/dark mode">
+            <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            </svg>
+            <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- Sync Error Banner (hidden by default) -->
+      <div class="alert-banner hidden" id="syncErrorBanner" role="alert">
+        <div class="alert-banner-content">
+          <strong>Canvas Sync Notice:</strong>
+          <span id="syncErrorText"></span>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" id="retrySyncBtn">Retry</button>
+      </div>
+
+      <!-- Quick-Paste Task Box -->
+      <section class="quick-paste-card" aria-labelledby="quickPasteHeading">
+        <div class="quick-paste-header">
+          <div>
+            <h2 id="quickPasteHeading">Quick-Paste Homework</h2>
+            <p class="muted-text">Paste a single note or a multi-line list — dates, times, and Canvas courses are auto-detected.</p>
+          </div>
+          <span class="shortcut-hint">Default date-only time: 11:59 PM · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to save</span>
+        </div>
+
+        <div class="quick-paste-input-wrap">
+          <textarea
+            id="quickPasteInput"
+            rows="2"
+            placeholder='Try: "Finish English essay draft by Thursday 5pm" or paste a bulleted list of homework tasks…'
+            aria-label="Paste homework tasks"
+          ></textarea>
+          <div class="quick-paste-input-actions">
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="clearPasteBtn">Clear</button>
+          </div>
+        </div>
+
+        <!-- Live Editable Preview Area -->
+        <div class="parsed-preview hidden" id="parsedPreview">
+          <div class="parsed-preview-header">
+            <span class="parsed-count" id="parsedCount">1 task detected</span>
+            <div class="parsed-preview-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="saveParsedBtn">Save Task</button>
+            </div>
+          </div>
+          <div class="parsed-list" id="parsedList"></div>
+        </div>
+      </section>
+
+      <!-- Summary Stat Pills -->
+      <section class="stats-grid" aria-label="Assignment summary">
+        <button type="button" class="stat-card stat-overdue" data-jump="group-overdue">
+          <span class="stat-label">Overdue</span>
+          <span class="stat-value" id="statOverdue">0</span>
+        </button>
+        <button type="button" class="stat-card stat-today" data-jump="group-today">
+          <span class="stat-label">Due Today</span>
+          <span class="stat-value" id="statToday">0</span>
+        </button>
+        <button type="button" class="stat-card stat-week" data-jump="group-week">
+          <span class="stat-label">This Week</span>
+          <span class="stat-value" id="statWeek">0</span>
+        </button>
+        <button type="button" class="stat-card stat-later" data-jump="group-later">
+          <span class="stat-label">Later</span>
+          <span class="stat-value" id="statLater">0</span>
+        </button>
+        <button type="button" class="stat-card stat-done" data-jump="group-completed">
+          <span class="stat-label">Completed</span>
+          <span class="stat-value" id="statDone">0</span>
+        </button>
+      </section>
+
+      <!-- Filter Toolbar -->
+      <section class="filter-bar" aria-label="Filter assignments">
+        <div class="segmented-control" role="tablist" aria-label="Filter by source">
+          <button type="button" class="seg-btn active" data-source="all" role="tab" aria-selected="true">All</button>
+          <button type="button" class="seg-btn" data-source="canvas" role="tab" aria-selected="false">
+            <span class="dot dot-canvas"></span>Canvas
+          </button>
+          <button type="button" class="seg-btn" data-source="custom" role="tab" aria-selected="false">
+            <span class="dot dot-custom"></span>Custom
+          </button>
+        </div>
+
+        <div class="filter-controls">
+          <select id="courseFilter" class="select-input" aria-label="Filter by course">
+            <option value="all">All courses</option>
+          </select>
+
+          <div class="search-wrap">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="searchInput" class="text-input search-input" placeholder="Search tasks…" aria-label="Search tasks" />
+          </div>
+
+          <label class="toggle-chip" title="Show Canvas assignments that have no due date">
+            <input type="checkbox" id="showUndatedToggle" />
+            <span>Show undated</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Unified Timeline Dashboard -->
+      <section class="timeline" id="timeline" aria-live="polite"></section>
+    </main>
+  </div>
+
+  <!-- Notification Drawer Backdrop & Panel -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="notif-drawer" id="notifDrawer" aria-label="Notifications" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <h2>Notifications</h2>
+        <div class="perm-status" id="permStatus">Checking permission…</div>
+      </div>
+      <button type="button" class="icon-btn" id="closeDrawerBtn" aria-label="Close notifications">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-toolbar">
+      <button type="button" class="btn btn-primary btn-sm" id="testNotifDrawerBtn">Test Notification</button>
+      <button type="button" class="btn btn-secondary btn-sm hidden" id="enablePermBtn">Enable Desktop Alerts</button>
+      <div class="drawer-toolbar-right">
+        <button type="button" class="btn btn-ghost btn-sm" id="markAllReadBtn">Mark all read</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="clearNotifsBtn">Clear</button>
+      </div>
+    </div>
+
+    <div class="drawer-body" id="notifList"></div>
+  </aside>
+
+  <!-- Edit Custom Task Modal -->
+  <div class="modal-backdrop hidden" id="editModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="editModalTitle">Edit Custom Task</h3>
+        <button type="button" class="icon-btn" id="closeEditModalBtn" aria-label="Close modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <form id="editTaskForm" class="modal-body">
+        <input type="hidden" id="editTaskId" />
+        <label class="field">
+          <span>Title</span>
+          <input type="text" id="editTaskTitle" class="text-input" required />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Due Date &amp; Time</span>
+            <input type="datetime-local" id="editTaskDue" class="text-input" />
+          </label>
+          <label class="field">
+            <span>Course</span>
+            <select id="editTaskCourse" class="select-input"></select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Notes</span>
+          <textarea id="editTaskNotes" rows="3" class="text-input" placeholder="Optional details or links…"></textarea>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" id="cancelEditBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
