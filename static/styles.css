@@ -111,7 +111,8 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
 }
 
 .brand {
@@ -119,6 +120,12 @@ html, body {
   align-items: center;
   gap: 12px;
   min-width: 0;
+  flex: 1 1 200px;
+}
+
+.brand-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .brand-mark {
@@ -152,8 +159,13 @@ html, body {
 .topbar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.show-sm {
+  display: none;
 }
 
 /* Buttons */
@@ -1194,13 +1206,43 @@ a.task-title:hover {
 
 @media (max-width: 640px) {
   .topbar-inner {
+    flex-direction: column;
+    align-items: stretch;
     padding: 10px 14px;
+    gap: 10px;
+  }
+  .brand {
+    flex: none;
+    width: 100%;
+    gap: 10px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+  }
+  .topbar-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .topbar-actions #syncBtn {
+    margin-right: auto;
+    padding: 7px 11px;
+    font-size: 12.5px;
+  }
+  .topbar-actions #testNotifTopBtn {
+    padding: 7px 10px;
+    font-size: 12.5px;
   }
   .hide-sm {
     display: none;
   }
+  .show-sm {
+    display: inline;
+  }
   .main-container {
-    padding: 14px 14px 48px;
+    padding: 14px 14px calc(48px + env(safe-area-inset-bottom, 0px));
   }
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
