@@ -275,6 +275,50 @@
     <div class="drawer-body" id="notifList"></div>
   </aside>
 
+  <!-- Assignment Detail Slide-Over Drawer (Desktop) / Bottom Sheet (Mobile) -->
+  <div class="drawer-backdrop hidden" id="detailBackdrop"></div>
+  <aside class="detail-drawer" id="detailDrawer" role="dialog" aria-modal="true" aria-labelledby="detailTitle" aria-hidden="true">
+    <div class="detail-drag-area" id="detailDragArea">
+      <div class="detail-drag-handle" aria-hidden="true"></div>
+      <div class="detail-header">
+        <div class="detail-header-main">
+          <div class="detail-badges" id="detailBadges"></div>
+          <h2 class="detail-title" id="detailTitle">Assignment Details</h2>
+        </div>
+        <button type="button" class="icon-btn detail-close-btn" id="closeDetailBtn" aria-label="Close assignment details">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="detail-body">
+      <div class="detail-meta-grid" id="detailMetaGrid"></div>
+      <div class="detail-quick-actions" id="detailQuickActions"></div>
+
+      <section class="detail-section" aria-labelledby="detailInstructionsHeading">
+        <h3 class="detail-section-title" id="detailInstructionsHeading">Instructions</h3>
+        <div class="detail-prose" id="detailDescription"></div>
+      </section>
+
+      <section class="detail-section hidden" id="detailRubricSection" aria-labelledby="detailRubricHeading">
+        <div class="detail-section-header">
+          <h3 class="detail-section-title" id="detailRubricHeading">Rubric</h3>
+          <span class="tag tag-points" id="detailRubricTotal"></span>
+        </div>
+        <div class="rubric-list" id="detailRubricList"></div>
+      </section>
+    </div>
+
+    <div class="detail-footer hidden" id="detailFooter">
+      <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary detail-canvas-btn" id="detailCanvasLink">
+        Open in Canvas ↗
+      </a>
+    </div>
+  </aside>
+
   <!-- Edit Custom Task Modal -->
   <div class="modal-backdrop hidden" id="editModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
     <div class="modal-card">

@@ -29,6 +29,7 @@ const state = {
   authEnabled: false,
   authenticated: false,
   timersStarted: false,
+  activeDetailKey: null,
 };
 
 // DOM References
@@ -83,6 +84,22 @@ const el = {
   notifList: document.getElementById("notifList"),
   discordDigestStatus: document.getElementById("discordDigestStatus"),
   sendDiscordDigestBtn: document.getElementById("sendDiscordDigestBtn"),
+
+  detailBackdrop: document.getElementById("detailBackdrop"),
+  detailDrawer: document.getElementById("detailDrawer"),
+  detailDragArea: document.getElementById("detailDragArea"),
+  detailBadges: document.getElementById("detailBadges"),
+  detailTitle: document.getElementById("detailTitle"),
+  closeDetailBtn: document.getElementById("closeDetailBtn"),
+  detailMetaGrid: document.getElementById("detailMetaGrid"),
+  detailQuickActions: document.getElementById("detailQuickActions"),
+  detailInstructionsHeading: document.getElementById("detailInstructionsHeading"),
+  detailDescription: document.getElementById("detailDescription"),
+  detailRubricSection: document.getElementById("detailRubricSection"),
+  detailRubricTotal: document.getElementById("detailRubricTotal"),
+  detailRubricList: document.getElementById("detailRubricList"),
+  detailFooter: document.getElementById("detailFooter"),
+  detailCanvasLink: document.getElementById("detailCanvasLink"),
 
   editModalBackdrop: document.getElementById("editModalBackdrop"),
   closeEditModalBtn: document.getElementById("closeEditModalBtn"),
@@ -241,6 +258,9 @@ function applyDashboardData(data) {
   renderDiscordStatus();
   renderDashboard();
   renderNotifications();
+  if (state.activeDetailKey) {
+    renderDetailDrawer();
+  }
 }
 
 async function loadDashboard() {
@@ -508,17 +528,7 @@ function renderTaskCard(item, bucket) {
     .filter(Boolean)
     .join(" ");
 
-  const titleHtml =
-    isCanvas && item.html_url
-      ? `<a class="task-title" href="${escapeHtml(item.html_url)}" target="_blank" rel="noopener noreferrer">
-           ${escapeHtml(item.title)}
-           <svg class="ext-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-             <polyline points="15 3 21 3 21 9"></polyline>
-             <line x1="10" y1="14" x2="21" y2="3"></line>
-           </svg>
-         </a>`
-      : `<span class="task-title">${escapeHtml(item.title)}</span>`;
+  const titleHtml = `<span class="task-title">${escapeHtml(item.title)}</span>`;
 
   const sourceTag = isCanvas
     ? `<span class="tag tag-canvas"><span class="dot dot-canvas"></span>Canvas</span>`
@@ -534,8 +544,13 @@ function renderTaskCard(item, bucket) {
       : "";
 
   const pointsTag =
-    isCanvas && item.points_possible != null
-      ? `<span class="tag tag-points">${escapeHtml(item.points_possible)} pts</span>`
+    isCanvas && item.points_possible != null && Number(item.points_possible) > 0
+      ? `<span class="tag tag-points">${escapeHtml(formatPointsValue(item.points_possible))}</span>`
+      : "";
+
+  const rubricTag =
+    isCanvas && Array.isArray(item.rubric) && item.rubric.length > 0
+      ? `<span class="tag tag-points">Rubric</span>`
       : "";
 
   const mutedTag = item.muted ? `<span class="tag tag-muted">Muted</span>` : "";
@@ -567,6 +582,17 @@ function renderTaskCard(item, bucket) {
          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
        </svg>`;
 
+  const canvasLinkAction =
+    isCanvas && item.html_url
+      ? `<a class="mini-action-btn" href="${escapeHtml(item.html_url)}" target="_blank" rel="noopener noreferrer" title="Open in Canvas" aria-label="Open in Canvas">
+           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+             <polyline points="15 3 21 3 21 9"></polyline>
+             <line x1="10" y1="14" x2="21" y2="3"></line>
+           </svg>
+         </a>`
+      : "";
+
   const customActions = !isCanvas
     ? `
       <button type="button" class="mini-action-btn" data-action="edit" data-id="${escapeHtml(item.id)}" title="Edit task" aria-label="Edit task">
@@ -587,7 +613,7 @@ function renderTaskCard(item, bucket) {
     : "";
 
   return `
-    <article class="${cardClasses}" data-task-key="${escapeHtml(item.task_key)}">
+    <article class="${cardClasses}" data-task-key="${escapeHtml(item.task_key)}" tabindex="0" role="button" aria-label="View details for ${escapeHtml(item.title)}">
       <div class="task-left">
         <button
           type="button"
@@ -611,6 +637,7 @@ function renderTaskCard(item, bucket) {
             ${courseTag}
             ${submittedTag}
             ${pointsTag}
+            ${rubricTag}
             ${mutedTag}
           </div>
         </div>
@@ -622,6 +649,7 @@ function renderTaskCard(item, bucket) {
           <div class="due-exact">${escapeHtml(formatExactDue(item.due_at))}</div>
         </div>
         <div class="task-actions">
+          ${canvasLinkAction}
           <button
             type="button"
             class="mini-action-btn ${item.muted ? "is-muted" : ""}"
@@ -1071,6 +1099,7 @@ function renderNotifications() {
 }
 
 function openDrawer() {
+  closeDetailDrawer();
   updatePermissionUI();
   renderDiscordStatus();
   el.drawerBackdrop.classList.remove("hidden");
@@ -1082,6 +1111,258 @@ function closeDrawer() {
   el.drawerBackdrop.classList.add("hidden");
   el.notifDrawer.classList.remove("open");
   el.notifDrawer.setAttribute("aria-hidden", "true");
+}
+
+// ---------------- Assignment Detail Drawer ----------------
+
+const SUBMISSION_TYPE_LABELS = {
+  online_upload: "File upload",
+  online_text_entry: "Text entry",
+  online_url: "Website URL",
+  external_tool: "External tool",
+  online_quiz: "Canvas quiz",
+  discussion_topic: "Discussion",
+  media_recording: "Media recording",
+  student_annotation: "Annotation",
+  on_paper: "On paper",
+  none: "No submission",
+  not_graded: "Not graded",
+};
+
+function formatPointsValue(pts) {
+  if (pts == null || Number.isNaN(Number(pts)) || Number(pts) <= 0) {
+    return "Ungraded";
+  }
+  const num = Number(pts);
+  return `${Number.isInteger(num) ? num : Number(num.toFixed(1))} pts`;
+}
+
+function formatSubmissionTypes(types) {
+  if (!Array.isArray(types) || !types.length) return "";
+  return types
+    .map((t) => SUBMISSION_TYPE_LABELS[t] || String(t).replaceAll("_", " "))
+    .join(", ");
+}
+
+function sanitizeFragmentHtml(rawHtml) {
+  if (!rawHtml) return "";
+  const tpl = document.createElement("template");
+  tpl.innerHTML = rawHtml;
+  const blocked = tpl.content.querySelectorAll(
+    "script, style, iframe, object, embed, form, input, button, textarea, select, svg, math, meta, link"
+  );
+  blocked.forEach((node) => node.remove());
+
+  const allNodes = tpl.content.querySelectorAll("*");
+  allNodes.forEach((node) => {
+    const tag = node.tagName.toLowerCase();
+    for (const attr of [...node.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (tag === "a" && (name === "href" || name === "target" || name === "rel")) {
+        continue;
+      }
+      node.removeAttribute(attr.name);
+    }
+    if (tag === "a") {
+      const href = (node.getAttribute("href") || "").trim();
+      if (/^(https?:|mailto:)/i.test(href)) {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      } else {
+        node.removeAttribute("href");
+      }
+    }
+  });
+  return tpl.innerHTML.trim();
+}
+
+function openDetailDrawer(taskKey) {
+  const item = state.items.find((i) => i.task_key === taskKey);
+  if (!item) return;
+  closeDrawer();
+  state.activeDetailKey = taskKey;
+  renderDetailDrawer();
+  el.detailBackdrop.classList.remove("hidden");
+  el.detailDrawer.classList.add("open");
+  el.detailDrawer.setAttribute("aria-hidden", "false");
+  document.body.classList.add("drawer-open");
+}
+
+function closeDetailDrawer() {
+  state.activeDetailKey = null;
+  el.detailBackdrop.classList.add("hidden");
+  el.detailDrawer.classList.remove("open");
+  el.detailDrawer.style.transform = "";
+  el.detailDrawer.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("drawer-open");
+}
+
+function renderDetailDrawer() {
+  if (!state.activeDetailKey) return;
+  const item = state.items.find((i) => i.task_key === state.activeDetailKey);
+  if (!item) {
+    closeDetailDrawer();
+    return;
+  }
+
+  const isCanvas = item.source === "canvas";
+  const bucket = classifyItem(item, new Date());
+
+  // Header badges
+  const badges = [
+    isCanvas
+      ? `<span class="tag tag-canvas"><span class="dot dot-canvas"></span>Canvas</span>`
+      : `<span class="tag tag-custom"><span class="dot dot-custom"></span>Custom</span>`,
+  ];
+  if (item.course_name) {
+    badges.push(
+      `<span class="tag tag-course"><span class="dot" style="background:${escapeHtml(item.course_color || "#2563eb")}"></span>${escapeHtml(item.course_name)}</span>`
+    );
+  }
+  if (isCanvas && item.canvas_submitted) {
+    badges.push(`<span class="tag tag-submitted">Submitted on Canvas</span>`);
+  } else if (item.completed) {
+    badges.push(`<span class="tag tag-submitted">Completed</span>`);
+  }
+  el.detailBadges.innerHTML = badges.join("");
+  el.detailTitle.textContent = item.title;
+
+  // Metadata grid
+  const relativeClass = item.completed
+    ? "urgent-done"
+    : bucket === "overdue"
+      ? "urgent-overdue"
+      : bucket === "today"
+        ? "urgent-today"
+        : bucket === "week"
+          ? "urgent-week"
+          : "";
+  const relativeText = item.completed
+    ? "Completed"
+    : item.due_at
+      ? formatRelativeTime(item.due_at)
+      : "No due date";
+
+  const metaBoxes = [
+    `
+      <div class="detail-meta-box">
+        <span class="detail-meta-label">Due Date</span>
+        <span class="detail-meta-value ${relativeClass}">${escapeHtml(relativeText)}</span>
+        <span class="detail-meta-sub">${escapeHtml(formatExactDue(item.due_at))}</span>
+      </div>
+    `,
+    `
+      <div class="detail-meta-box">
+        <span class="detail-meta-label">Points</span>
+        <span class="detail-meta-value">${escapeHtml(formatPointsValue(item.points_possible))}</span>
+        <span class="detail-meta-sub">${isCanvas ? (item.submission_state ? `Status: ${escapeHtml(item.submission_state.replaceAll("_", " "))}` : "Canvas assignment") : "Custom task"}</span>
+      </div>
+    `,
+  ];
+
+  const subTypesText = formatSubmissionTypes(item.submission_types);
+  if (subTypesText) {
+    metaBoxes.push(`
+      <div class="detail-meta-box">
+        <span class="detail-meta-label">Submission</span>
+        <span class="detail-meta-value">${escapeHtml(subTypesText)}</span>
+      </div>
+    `);
+  }
+
+  if (item.lock_at) {
+    metaBoxes.push(`
+      <div class="detail-meta-box">
+        <span class="detail-meta-label">Locks At</span>
+        <span class="detail-meta-value">${escapeHtml(formatExactDue(item.lock_at))}</span>
+      </div>
+    `);
+  }
+
+  el.detailMetaGrid.innerHTML = metaBoxes.join("");
+
+  // Quick actions inside drawer
+  const quickBtns = [
+    `
+      <button
+        type="button"
+        class="btn btn-sm ${item.completed ? "btn-secondary" : "btn-primary"}"
+        data-detail-action="toggle-complete"
+      >
+        ${item.completed ? "✓ Completed (Undo)" : "Mark Complete"}
+      </button>
+    `,
+    `
+      <button type="button" class="btn btn-sm btn-secondary" data-detail-action="toggle-mute">
+        ${item.muted ? "Unmute Alerts" : "Mute Alerts"}
+      </button>
+    `,
+  ];
+  if (!isCanvas) {
+    quickBtns.push(`
+      <button type="button" class="btn btn-sm btn-ghost" data-detail-action="edit">Edit</button>
+      <button type="button" class="btn btn-sm btn-ghost" data-detail-action="delete">Delete</button>
+    `);
+  }
+  el.detailQuickActions.innerHTML = quickBtns.join("");
+
+  // Description / Instructions
+  el.detailInstructionsHeading.textContent = isCanvas ? "Instructions" : "Notes";
+  const safeHtml = sanitizeFragmentHtml(item.description_html || "");
+  if (safeHtml) {
+    el.detailDescription.innerHTML = safeHtml;
+  } else if (item.notes && item.notes.trim()) {
+    const paragraphs = item.notes
+      .trim()
+      .split(/\n+/)
+      .map((line) => `<p>${escapeHtml(line)}</p>`)
+      .join("");
+    el.detailDescription.innerHTML = paragraphs;
+  } else {
+    el.detailDescription.innerHTML = `<p class="detail-empty-prose">No additional instructions provided.</p>`;
+  }
+
+  // Rubric breakdown
+  const rubric = Array.isArray(item.rubric) ? item.rubric : [];
+  if (rubric.length > 0) {
+    const totalPts = rubric.reduce((sum, c) => sum + (Number(c.points) || 0), 0);
+    el.detailRubricTotal.textContent = totalPts > 0 ? `${Number.isInteger(totalPts) ? totalPts : Number(totalPts.toFixed(1))} pts total` : `${rubric.length} criteria`;
+    el.detailRubricList.innerHTML = rubric
+      .map((c) => {
+        const ratings = Array.isArray(c.ratings) ? c.ratings : [];
+        const ratingsHtml = ratings.length
+          ? `<div class="rubric-ratings">${ratings
+              .map(
+                (r) =>
+                  `<span class="rubric-rating-chip">${escapeHtml(r.description || "Rating")}${r.points != null ? ` (${escapeHtml(r.points)} pts)` : ""}</span>`
+              )
+              .join("")}</div>`
+          : "";
+        return `
+          <div class="rubric-item">
+            <div class="rubric-item-top">
+              <div class="rubric-criterion">${escapeHtml(c.description || "Criterion")}</div>
+              <span class="rubric-pts">${escapeHtml(formatPointsValue(c.points))}</span>
+            </div>
+            ${c.long_description ? `<p class="rubric-long-desc">${escapeHtml(c.long_description)}</p>` : ""}
+            ${ratingsHtml}
+          </div>
+        `;
+      })
+      .join("");
+    el.detailRubricSection.classList.remove("hidden");
+  } else {
+    el.detailRubricSection.classList.add("hidden");
+    el.detailRubricList.innerHTML = "";
+  }
+
+  // Footer with Open in Canvas ↗ primary CTA
+  if (isCanvas && item.html_url) {
+    el.detailCanvasLink.href = item.html_url;
+    el.detailFooter.classList.remove("hidden");
+  } else {
+    el.detailFooter.classList.add("hidden");
+  }
 }
 
 function highlightTask(taskKey) {
@@ -1222,20 +1503,99 @@ function bindEvents() {
     }
 
     const actionBtn = e.target.closest("[data-action]");
-    if (!actionBtn) return;
-    const action = actionBtn.dataset.action;
-    const id = actionBtn.dataset.id;
-    const source = actionBtn.dataset.source;
+    if (actionBtn) {
+      const action = actionBtn.dataset.action;
+      const id = actionBtn.dataset.id;
+      const source = actionBtn.dataset.source;
 
-    if (action === "toggle-complete") {
-      toggleComplete(source, id, actionBtn.dataset.completed === "1");
-    } else if (action === "toggle-mute") {
-      toggleMute(source, id, actionBtn.dataset.muted === "1");
-    } else if (action === "edit") {
-      openEditModal(id);
-    } else if (action === "delete") {
-      deleteCustomTask(id);
+      if (action === "toggle-complete") {
+        toggleComplete(source, id, actionBtn.dataset.completed === "1");
+      } else if (action === "toggle-mute") {
+        toggleMute(source, id, actionBtn.dataset.muted === "1");
+      } else if (action === "edit") {
+        openEditModal(id);
+      } else if (action === "delete") {
+        deleteCustomTask(id);
+      }
+      return;
     }
+
+    // Allow direct external link icon clicks without opening the drawer
+    if (e.target.closest("a[href]")) {
+      return;
+    }
+
+    const card = e.target.closest(".task-card[data-task-key]");
+    if (card) {
+      openDetailDrawer(card.dataset.taskKey);
+    }
+  });
+
+  el.timeline.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target.closest(".task-card[data-task-key]");
+    if (!card || e.target !== card) return;
+    e.preventDefault();
+    openDetailDrawer(card.dataset.taskKey);
+  });
+
+  // Detail drawer controls & mobile swipe-to-dismiss
+  el.closeDetailBtn.addEventListener("click", closeDetailDrawer);
+  el.detailBackdrop.addEventListener("click", closeDetailDrawer);
+
+  el.detailQuickActions.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-detail-action]");
+    if (!btn || !state.activeDetailKey) return;
+    const item = state.items.find((i) => i.task_key === state.activeDetailKey);
+    if (!item) return;
+    const action = btn.dataset.detailAction;
+    if (action === "toggle-complete") {
+      toggleComplete(item.source, item.id, item.completed);
+    } else if (action === "toggle-mute") {
+      toggleMute(item.source, item.id, item.muted);
+    } else if (action === "edit") {
+      closeDetailDrawer();
+      openEditModal(item.id);
+    } else if (action === "delete") {
+      closeDetailDrawer();
+      deleteCustomTask(item.id);
+    }
+  });
+
+  let touchStartY = 0;
+  let touchDeltaY = 0;
+  el.detailDragArea.addEventListener(
+    "touchstart",
+    (e) => {
+      if (window.innerWidth > 640 || !e.touches.length) return;
+      touchStartY = e.touches[0].clientY;
+      touchDeltaY = 0;
+      el.detailDrawer.style.transition = "none";
+    },
+    { passive: true }
+  );
+  el.detailDragArea.addEventListener(
+    "touchmove",
+    (e) => {
+      if (window.innerWidth > 640 || !touchStartY || !e.touches.length) return;
+      const dy = e.touches[0].clientY - touchStartY;
+      if (dy > 0) {
+        touchDeltaY = dy;
+        el.detailDrawer.style.transform = `translateY(${dy}px)`;
+      }
+    },
+    { passive: true }
+  );
+  el.detailDragArea.addEventListener("touchend", () => {
+    if (window.innerWidth > 640) return;
+    el.detailDrawer.style.transition = "";
+    if (touchDeltaY > 65) {
+      closeDetailDrawer();
+    } else {
+      el.detailDrawer.style.transform = "";
+    }
+    touchStartY = 0;
+    touchDeltaY = 0;
   });
 
   // Edit modal
@@ -1249,6 +1609,7 @@ function bindEvents() {
   // Escape key closes drawer or modal
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeDetailDrawer();
       closeDrawer();
       closeEditModal();
     }
@@ -1292,6 +1653,7 @@ function bindEvents() {
       // Ignore
     }
     state.authenticated = false;
+    closeDetailDrawer();
     closeDrawer();
     closeEditModal();
     showLoginScreen();

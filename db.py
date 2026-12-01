@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -58,9 +59,13 @@ def init_db() -> None:
                 course_name TEXT DEFAULT '',
                 title TEXT NOT NULL,
                 description TEXT DEFAULT '',
+                description_html TEXT DEFAULT '',
                 due_at TEXT,
+                lock_at TEXT,
                 html_url TEXT DEFAULT '',
                 points_possible REAL,
+                submission_types_json TEXT DEFAULT '[]',
+                rubric_json TEXT DEFAULT '[]',
                 canvas_submitted INTEGER NOT NULL DEFAULT 0,
                 submission_state TEXT DEFAULT '',
                 local_completed INTEGER,
@@ -100,6 +105,21 @@ def init_db() -> None:
             );
             """
         )
+
+        # Additive migration for existing databases missing enriched Canvas columns
+        existing_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(canvas_items)").fetchall()
+        }
+        migrations = [
+            ("description_html", "TEXT DEFAULT ''"),
+            ("lock_at", "TEXT"),
+            ("submission_types_json", "TEXT DEFAULT '[]'"),
+            ("rubric_json", "TEXT DEFAULT '[]'"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE canvas_items ADD COLUMN {col_name} {col_def}")
 
 
 def set_meta(key: str, value: str) -> None:
@@ -167,10 +187,11 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                 """
                 INSERT INTO canvas_items (
                     id, canvas_id, item_type, course_id, course_name, title,
-                    description, due_at, html_url, points_possible,
+                    description, description_html, due_at, lock_at, html_url,
+                    points_possible, submission_types_json, rubric_json,
                     canvas_submitted, submission_state, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     canvas_id = excluded.canvas_id,
                     item_type = excluded.item_type,
@@ -178,9 +199,13 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                     course_name = excluded.course_name,
                     title = excluded.title,
                     description = excluded.description,
+                    description_html = excluded.description_html,
                     due_at = excluded.due_at,
+                    lock_at = excluded.lock_at,
                     html_url = excluded.html_url,
                     points_possible = excluded.points_possible,
+                    submission_types_json = excluded.submission_types_json,
+                    rubric_json = excluded.rubric_json,
                     canvas_submitted = excluded.canvas_submitted,
                     submission_state = excluded.submission_state,
                     updated_at = excluded.updated_at
@@ -193,9 +218,13 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                     item.get("course_name", ""),
                     item["title"],
                     item.get("description", ""),
+                    item.get("description_html", ""),
                     item.get("due_at"),
+                    item.get("lock_at"),
                     item.get("html_url", ""),
                     item.get("points_possible"),
+                    json.dumps(item.get("submission_types") or [], ensure_ascii=False),
+                    json.dumps(item.get("rubric") or [], ensure_ascii=False),
                     1 if item.get("canvas_submitted") else 0,
                     item.get("submission_state", ""),
                     now,
@@ -258,6 +287,19 @@ def get_dashboard_data() -> dict[str, Any]:
         cid = r["course_id"]
         local_override = r["local_completed"]
         completed = bool(r["canvas_submitted"]) if local_override is None else bool(local_override)
+        try:
+            sub_types = json.loads(r["submission_types_json"] or "[]")
+            if not isinstance(sub_types, list):
+                sub_types = []
+        except Exception:
+            sub_types = []
+        try:
+            rubric = json.loads(r["rubric_json"] or "[]")
+            if not isinstance(rubric, list):
+                rubric = []
+        except Exception:
+            rubric = []
+
         items.append(
             {
                 "task_key": f"canvas:{r['id']}",
@@ -269,9 +311,13 @@ def get_dashboard_data() -> dict[str, Any]:
                 "course_color": color_by_course.get(cid, "#2563eb") if cid else "#2563eb",
                 "title": r["title"],
                 "notes": r["description"] or "",
+                "description_html": r["description_html"] or "",
                 "due_at": r["due_at"],
+                "lock_at": r["lock_at"],
                 "html_url": r["html_url"] or "",
                 "points_possible": r["points_possible"],
+                "submission_types": sub_types,
+                "rubric": rubric,
                 "canvas_submitted": bool(r["canvas_submitted"]),
                 "submission_state": r["submission_state"] or "",
                 "local_completed": None if local_override is None else bool(local_override),
@@ -293,9 +339,13 @@ def get_dashboard_data() -> dict[str, Any]:
                 "course_color": color_by_course.get(cid, "#7c3aed") if cid else "#7c3aed",
                 "title": r["title"],
                 "notes": r["notes"] or "",
+                "description_html": "",
                 "due_at": r["due_at"],
+                "lock_at": None,
                 "html_url": "",
                 "points_possible": None,
+                "submission_types": [],
+                "rubric": [],
                 "canvas_submitted": False,
                 "submission_state": "",
                 "local_completed": None,

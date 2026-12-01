@@ -1,4 +1,5 @@
 import html
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -15,6 +16,168 @@ ENV_PATH = Path(__file__).resolve().parent / ".env"
 TAG_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"\s+")
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+
+ALLOWED_HTML_TAGS = frozenset(
+    {
+        "p", "br", "strong", "b", "em", "i", "u", "s", "del",
+        "code", "pre", "blockquote", "ul", "ol", "li",
+        "h1", "h2", "h3", "h4", "h5", "h6", "hr", "a",
+        "table", "thead", "tbody", "tr", "th", "td",
+        "span", "div", "sub", "sup",
+    }
+)
+VOID_HTML_TAGS = frozenset({"br", "hr"})
+DROP_CONTENT_TAGS = frozenset(
+    {
+        "script", "style", "iframe", "object", "embed", "noscript",
+        "svg", "math", "form", "input", "button", "textarea", "select",
+        "meta", "link", "head", "title",
+    }
+)
+
+
+class _SafeHTMLSanitizer(HTMLParser):
+    """Allowlist HTML sanitizer that preserves clean formatting and strips scripts/styles."""
+
+    def __init__(self, base_url: str = ""):
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url.rstrip("/")
+        self.out: list[str] = []
+        self.open_tags: list[str] = []
+        self.drop_depth = 0
+
+    def _safe_href(self, raw_href: str) -> str:
+        href = raw_href.strip()
+        if not href:
+            return ""
+        # Strip ASCII control characters that could obfuscate schemes
+        cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", href)
+        if cleaned.startswith("/") and not cleaned.startswith("//") and self.base_url:
+            cleaned = f"{self.base_url}{cleaned}"
+        parsed = urllib.parse.urlparse(cleaned)
+        if parsed.scheme.lower() in ("http", "https", "mailto"):
+            return cleaned
+        return ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in DROP_CONTENT_TAGS:
+            self.drop_depth += 1
+            return
+        if self.drop_depth > 0 or t not in ALLOWED_HTML_TAGS:
+            return
+
+        if t == "a":
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            safe_url = self._safe_href(attr_map.get("href", ""))
+            if safe_url:
+                escaped_url = html.escape(safe_url, quote=True)
+                self.out.append(f'<a href="{escaped_url}" target="_blank" rel="noopener noreferrer">')
+                self.open_tags.append("a")
+            else:
+                self.out.append("<span>")
+                self.open_tags.append("span")
+            return
+
+        if t in VOID_HTML_TAGS:
+            self.out.append(f"<{t}>")
+        else:
+            self.out.append(f"<{t}>")
+            self.open_tags.append(t)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if self.drop_depth > 0:
+            return
+        if t in VOID_HTML_TAGS:
+            self.out.append(f"<{t}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in DROP_CONTENT_TAGS:
+            if self.drop_depth > 0:
+                self.drop_depth -= 1
+            return
+        if self.drop_depth > 0:
+            return
+        if t == "a" and "a" not in self.open_tags and self.open_tags and self.open_tags[-1] == "span":
+            t = "span"
+        if t in self.open_tags:
+            while self.open_tags:
+                popped = self.open_tags.pop()
+                self.out.append(f"</{popped}>")
+                if popped == t:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self.drop_depth > 0 or not data:
+            return
+        self.out.append(html.escape(data, quote=False))
+
+    def get_sanitized(self) -> str:
+        while self.open_tags:
+            self.out.append(f"</{self.open_tags.pop()}>")
+        result = "".join(self.out).strip()
+        # Check if there is any non-whitespace visible text left
+        visible = html.unescape(TAG_RE.sub(" ", result)).replace("\xa0", " ").strip()
+        if not visible:
+            return ""
+        return result
+
+
+def sanitize_html(raw: Optional[str], base_url: str = "") -> str:
+    if not raw or not isinstance(raw, str):
+        return ""
+    parser = _SafeHTMLSanitizer(base_url=base_url)
+    try:
+        parser.feed(raw)
+        parser.close()
+        return parser.get_sanitized()
+    except Exception:
+        fallback = clean_html_text(raw, max_len=4000)
+        return f"<p>{html.escape(fallback)}</p>" if fallback else ""
+
+
+def extract_submission_types(raw_types: Any) -> list[str]:
+    if not isinstance(raw_types, list):
+        return []
+    return [str(t).strip() for t in raw_types if t and str(t).strip()]
+
+
+def extract_rubric(raw_rubric: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_rubric, list):
+        return []
+    criteria: list[dict[str, Any]] = []
+    for idx, crit in enumerate(raw_rubric):
+        if not isinstance(crit, dict):
+            continue
+        desc = (crit.get("description") or "").strip()
+        long_desc = (crit.get("long_description") or "").strip()
+        if not desc and not long_desc:
+            continue
+        ratings: list[dict[str, Any]] = []
+        for r in crit.get("ratings") or []:
+            if not isinstance(r, dict):
+                continue
+            r_desc = (r.get("description") or "").strip()
+            r_long = (r.get("long_description") or "").strip()
+            ratings.append(
+                {
+                    "description": r_desc,
+                    "long_description": r_long,
+                    "points": r.get("points"),
+                }
+            )
+        criteria.append(
+            {
+                "id": str(crit.get("id") or idx),
+                "description": desc or long_desc,
+                "long_description": long_desc if desc else "",
+                "points": crit.get("points"),
+                "ratings": ratings,
+            }
+        )
+    return criteria
 
 
 def load_env_file(path: Path = ENV_PATH) -> dict[str, str]:
@@ -209,6 +372,7 @@ class CanvasClient:
                         aid_str = str(aid)
                         seen_assignment_ids.add(aid_str)
                         item_id = f"assignment_{aid_str}"
+                        raw_desc = a.get("description")
                         items_by_id[item_id] = {
                             "id": item_id,
                             "canvas_id": aid_str,
@@ -216,10 +380,14 @@ class CanvasClient:
                             "course_id": course["id"],
                             "course_name": course["name"],
                             "title": title,
-                            "description": clean_html_text(a.get("description")),
+                            "description": clean_html_text(raw_desc),
+                            "description_html": sanitize_html(raw_desc, self.base_url),
                             "due_at": to_iso_utc(due_dt),
+                            "lock_at": to_iso_utc(parse_iso_dt(a.get("lock_at"))),
                             "html_url": a.get("html_url") or f"{self.base_url}/courses/{course['id']}/assignments/{aid_str}",
                             "points_possible": a.get("points_possible"),
+                            "submission_types": extract_submission_types(a.get("submission_types")),
+                            "rubric": extract_rubric(a.get("rubric")),
                             "canvas_submitted": submitted,
                             "submission_state": workflow_state,
                         }
@@ -243,6 +411,7 @@ class CanvasClient:
                 if due_dt is not None and due_dt < cutoff:
                     continue
                 item_id = f"assignment_{aid_str}"
+                raw_desc = assignment.get("description") or ev.get("description")
                 items_by_id[item_id] = {
                     "id": item_id,
                     "canvas_id": aid_str,
@@ -250,10 +419,14 @@ class CanvasClient:
                     "course_id": cid,
                     "course_name": cname,
                     "title": (assignment.get("name") or ev.get("title") or "Untitled Assignment").strip(),
-                    "description": clean_html_text(assignment.get("description") or ev.get("description")),
+                    "description": clean_html_text(raw_desc),
+                    "description_html": sanitize_html(raw_desc, self.base_url),
                     "due_at": to_iso_utc(due_dt),
+                    "lock_at": to_iso_utc(parse_iso_dt(assignment.get("lock_at"))),
                     "html_url": assignment.get("html_url") or ev.get("html_url") or "",
                     "points_possible": assignment.get("points_possible"),
+                    "submission_types": extract_submission_types(assignment.get("submission_types")),
+                    "rubric": extract_rubric(assignment.get("rubric")),
                     "canvas_submitted": False,
                     "submission_state": "",
                 }
@@ -273,6 +446,7 @@ class CanvasClient:
                     else (ev.get("context_name") or "")
                 )
                 item_id = f"event_{ev_id}"
+                raw_desc = ev.get("description")
                 items_by_id[item_id] = {
                     "id": item_id,
                     "canvas_id": str(ev_id),
@@ -280,10 +454,14 @@ class CanvasClient:
                     "course_id": cid,
                     "course_name": cname,
                     "title": title,
-                    "description": clean_html_text(ev.get("description")),
+                    "description": clean_html_text(raw_desc),
+                    "description_html": sanitize_html(raw_desc, self.base_url),
                     "due_at": to_iso_utc(due_dt),
+                    "lock_at": None,
                     "html_url": ev.get("html_url") or "",
                     "points_possible": None,
+                    "submission_types": [],
+                    "rubric": [],
                     "canvas_submitted": False,
                     "submission_state": "",
                 }
