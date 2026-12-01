@@ -1,4 +1,4 @@
-const CACHE_NAME = "canvas-tracker-shell-v4";
+const CACHE_NAME = "canvas-tracker-shell-v6";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

@@ -132,12 +132,17 @@ html, body {
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  background: linear-gradient(135deg, var(--primary), var(--custom-color));
-  color: #fff;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+  overflow: hidden;
+  box-shadow: 0 3px 10px rgba(11, 17, 32, 0.22);
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .brand-text h1 {
@@ -1356,7 +1361,7 @@ a.task-title:hover {
   display: block;
   margin: 0 auto 12px;
   border-radius: 14px;
-  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.25);
+  box-shadow: 0 8px 22px rgba(11, 17, 32, 0.26);
 }
 
 .login-brand h1 {
