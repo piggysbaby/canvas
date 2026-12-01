@@ -1,0 +1,2 @@
+# Canvas Tracker uses Python's standard library only (no third-party packages required).
+# Render's default build command (`pip install -r requirements.txt`) succeeds cleanly with this file.

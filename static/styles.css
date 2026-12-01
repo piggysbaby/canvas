@@ -97,8 +97,10 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 30;
+  padding-top: env(safe-area-inset-top, 0px);
   background: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
 
@@ -1230,3 +1232,112 @@ a.task-title:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* Privacy Login Screen */
+.login-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 18px calc(24px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(circle at 15% 15%, rgba(37, 99, 235, 0.12), transparent 45%),
+    radial-gradient(circle at 85% 85%, rgba(124, 58, 237, 0.12), transparent 45%),
+    var(--bg);
+}
+
+.login-card {
+  width: min(390px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 28px 24px 24px;
+  box-shadow: var(--shadow-lg);
+}
+
+.login-brand {
+  text-align: center;
+  margin-bottom: 22px;
+}
+
+.login-icon {
+  display: block;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.25);
+}
+
+.login-brand h1 {
+  margin: 0 0 6px;
+  font-size: 21px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input {
+  width: 100%;
+  padding: 11px 62px 11px 13px;
+  font-size: 16px; /* Prevents iOS Safari zoom on focus */
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 8px;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  background: var(--primary-soft);
+}
+
+.login-error {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--overdue-bg);
+  color: var(--overdue);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.login-submit-btn {
+  width: 100%;
+  padding: 12px 16px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+
+.login-hint {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* Standalone PWA polish */
+.main-container {
+  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+}
+
+.toast-container {
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+

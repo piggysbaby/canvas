@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-DB_PATH = Path(__file__).resolve().parent / "canvas_tracker.db"
+DB_PATH = Path(os.environ.get("DB_PATH") or (Path(__file__).resolve().parent / "canvas_tracker.db"))
 
 COURSE_PALETTE = [
     "#2563eb",  # Royal Blue
@@ -30,6 +30,7 @@ def course_color(course_id: str) -> str:
 
 
 def get_conn() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
