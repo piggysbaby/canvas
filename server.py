@@ -14,6 +14,7 @@ from typing import Any, Optional
 import canvas_client
 import db
 import discord_digest
+import estimator
 
 ROOT_DIR = Path(__file__).resolve().parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -68,6 +69,19 @@ def perform_canvas_sync(dry_run_alerts: bool = False) -> dict[str, Any]:
             db.set_meta("last_sync_error", "")
             db.set_meta("last_sync_courses", str(counts["courses"]))
             db.set_meta("last_sync_items", str(counts["items"]))
+
+            # Compute / refresh time estimates for uncached active tasks (max 8 Gemini calls/sync)
+            try:
+                dash_for_est = db.get_dashboard_data()
+                cached_est = db.get_estimates_map()
+                est_updates = estimator.estimate_tasks_for_sync(
+                    dash_for_est["items"], cached_est
+                )
+                if est_updates:
+                    db.upsert_task_estimates(est_updates)
+            except Exception:
+                pass
+
             return {
                 "ok": True,
                 "counts": counts,
@@ -731,6 +745,20 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             if not created:
                 self._send_json({"error": "At least one task with a title is required"}, status=400)
                 return
+            # Estimate newly created custom tasks (uses Gemini if configured, else instant heuristic)
+            for t in created:
+                tkey = f"custom:{t['id']}"
+                task_obj = db.get_task_for_estimate(tkey)
+                if task_obj:
+                    res = estimator.estimate_single_task(task_obj, allow_gemini=True)
+                    db.upsert_single_estimate(
+                        task_id=tkey,
+                        estimated_minutes=res["estimated_minutes"],
+                        estimate_reason=res["reason"],
+                        content_hash=estimator.compute_content_hash(task_obj),
+                        is_manual_estimate=False,
+                        estimate_source=res["source"],
+                    )
             self._send_json({"created": created}, status=201)
             return
 
@@ -777,6 +805,48 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Invalid JSON body"}, status=400)
             return
 
+        if path.startswith("/api/tasks/") and path.endswith("/estimate"):
+            raw_task_id = urllib.parse.unquote(path[len("/api/tasks/") : -len("/estimate")]).strip("/")
+            if not raw_task_id:
+                self._send_json({"error": "Task ID is required"}, status=400)
+                return
+            normalized_id = f"custom:{raw_task_id}" if raw_task_id.isdigit() else raw_task_id
+            task_obj = db.get_task_for_estimate(normalized_id)
+            if not task_obj:
+                self._send_json({"error": "Task not found"}, status=404)
+                return
+
+            content_hash = estimator.compute_content_hash(task_obj)
+            if _truthy_param(body.get("reset")):
+                res = estimator.estimate_single_task(task_obj, allow_gemini=True)
+                saved = db.upsert_single_estimate(
+                    task_id=normalized_id,
+                    estimated_minutes=res["estimated_minutes"],
+                    estimate_reason=res["reason"],
+                    content_hash=content_hash,
+                    is_manual_estimate=False,
+                    estimate_source=res["source"],
+                )
+                self._send_json({"ok": True, "task_id": normalized_id, "estimate": saved})
+                return
+
+            if "estimated_minutes" not in body:
+                self._send_json({"error": "Provide estimated_minutes or reset: true"}, status=400)
+                return
+
+            mins = estimator.round_to_human_minutes(body.get("estimated_minutes"))
+            reason = str(body.get("reason") or "Manually adjusted estimate.").strip()
+            saved = db.upsert_single_estimate(
+                task_id=normalized_id,
+                estimated_minutes=mins,
+                estimate_reason=reason,
+                content_hash=content_hash,
+                is_manual_estimate=True,
+                estimate_source="manual",
+            )
+            self._send_json({"ok": True, "task_id": normalized_id, "estimate": saved})
+            return
+
         if path.startswith("/api/tasks/"):
             raw_id = path[len("/api/tasks/") :]
             try:
@@ -788,6 +858,23 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             if not updated:
                 self._send_json({"error": "Task not found"}, status=404)
                 return
+            # Refresh cached estimate if content changed and not manually overridden
+            tkey = f"custom:{task_id}"
+            existing_est = db.get_estimates_map().get(tkey)
+            if not (existing_est and existing_est.get("is_manual_estimate")):
+                task_obj = db.get_task_for_estimate(tkey)
+                if task_obj:
+                    new_hash = estimator.compute_content_hash(task_obj)
+                    if not existing_est or existing_est.get("content_hash") != new_hash:
+                        res = estimator.estimate_single_task(task_obj, allow_gemini=True)
+                        db.upsert_single_estimate(
+                            task_id=tkey,
+                            estimated_minutes=res["estimated_minutes"],
+                            estimate_reason=res["reason"],
+                            content_hash=new_hash,
+                            is_manual_estimate=False,
+                            estimate_source=res["source"],
+                        )
             self._send_json({"task": updated})
             return
 

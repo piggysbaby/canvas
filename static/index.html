@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-ct3d-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
-  <link rel="stylesheet" href="/styles.css?v=linear5" />
+  <link rel="stylesheet" href="/styles.css?v=linear6" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -148,6 +148,13 @@
             </button>
             <div class="filter-dropdown-menu hidden" id="sourceFilterMenu" role="listbox" aria-label="Sources"></div>
           </div>
+
+          <button type="button" class="filter-pill-btn" id="quickWinsBtn" aria-pressed="false" title="Show only tasks estimated at 30 minutes or less">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+            </svg>
+            <span>Quick wins (≤ 30m)</span>
+          </button>
 
           <div class="search-wrap">
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -404,6 +411,27 @@
           <button type="button" class="btn btn-ghost" id="doneCalendarModalBtn">Close</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Compact Time Estimate Override Popover -->
+  <div class="estimate-popover hidden" id="estimatePopover" role="dialog" aria-label="Adjust time estimate">
+    <div class="estimate-popover-header">
+      <span class="estimate-popover-title">Time Estimate</span>
+      <span class="meta-pill meta-pill-mono" id="estimatePopoverSource">AI</span>
+    </div>
+    <p class="estimate-popover-reason" id="estimatePopoverReason"></p>
+    <div class="estimate-preset-grid" id="estimatePresetGrid">
+      <button type="button" class="estimate-preset-btn" data-minutes="15">15m</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="30">30m</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="45">45m</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="60">1h</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="120">2h</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="180">3h</button>
+      <button type="button" class="estimate-preset-btn" data-minutes="240">4h</button>
+    </div>
+    <div class="estimate-popover-footer">
+      <button type="button" class="btn btn-ghost btn-sm" id="estimateResetBtn">Reset to AI</button>
     </div>
   </div>
 

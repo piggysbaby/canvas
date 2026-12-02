@@ -1,2 +1,2 @@
-# Canvas Tracker uses Python's standard library only (no third-party packages required).
-# Render's default build command (`pip install -r requirements.txt`) succeeds cleanly with this file.
+# Core web app uses Python stdlib; google-genai powers free-tier Gemini time estimates.
+google-genai>=1.0.0

@@ -27,12 +27,14 @@ const state = {
     course: "all",
     search: "",
     showUndated: false,
+    quickWinsOnly: false,
   },
   quickAddExpanded: false,
   parsedDrafts: [],
   syncing: false,
   timersStarted: false,
   activeDetailKey: null,
+  activeEstimateKey: null,
 };
 
 // DOM References
@@ -66,6 +68,7 @@ const el = {
   sourceFilterBtn: document.getElementById("sourceFilterBtn"),
   sourceFilterLabel: document.getElementById("sourceFilterLabel"),
   sourceFilterMenu: document.getElementById("sourceFilterMenu"),
+  quickWinsBtn: document.getElementById("quickWinsBtn"),
   searchInput: document.getElementById("searchInput"),
   showUndatedToggle: document.getElementById("showUndatedToggle"),
 
@@ -129,6 +132,12 @@ const el = {
   doneCalendarModalBtn: document.getElementById("doneCalendarModalBtn"),
   calendarFeedUrl: document.getElementById("calendarFeedUrl"),
   copyCalendarUrlBtn: document.getElementById("copyCalendarUrlBtn"),
+
+  estimatePopover: document.getElementById("estimatePopover"),
+  estimatePopoverSource: document.getElementById("estimatePopoverSource"),
+  estimatePopoverReason: document.getElementById("estimatePopoverReason"),
+  estimatePresetGrid: document.getElementById("estimatePresetGrid"),
+  estimateResetBtn: document.getElementById("estimateResetBtn"),
 
   toastContainer: document.getElementById("toastContainer"),
 };
@@ -285,6 +294,25 @@ function formatAgo(isoStr) {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function formatEstimateLabel(minutes) {
+  if (minutes == null || Number.isNaN(Number(minutes))) return "";
+  const m = Math.max(15, Math.round(Number(minutes)));
+  if (m >= 360) return "~6h+";
+  if (m < 60) return `~${m}m`;
+  const hrs = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `~${hrs}h ${rem}m` : `~${hrs}h`;
+}
+
+function formatWorkloadTotal(totalMinutes) {
+  const m = Math.round(Number(totalMinutes) || 0);
+  if (m <= 0) return "";
+  if (m < 60) return `~${m}m`;
+  const hrs = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `~${hrs}h ${rem}m` : `~${hrs}h`;
 }
 
 // ---------------- Theme ----------------
@@ -680,7 +708,7 @@ function classifyItem(item, now) {
 }
 
 function getFilteredItems() {
-  const { source, course, search, showUndated } = state.filters;
+  const { source, course, search, showUndated, quickWinsOnly } = state.filters;
   const q = search.trim().toLowerCase();
 
   return state.items.filter((item) => {
@@ -691,6 +719,11 @@ function getFilteredItems() {
       if (String(item.course_id || "") !== String(course)) return false;
     }
     if (!showUndated && item.source === "canvas" && !item.due_at) return false;
+    if (quickWinsOnly && !item.completed) {
+      if (item.estimated_minutes == null || Number(item.estimated_minutes) > 30) {
+        return false;
+      }
+    }
     if (q) {
       const hay = `${item.title} ${item.course_name} ${formatCourseName(item.course_name)} ${item.notes}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -804,6 +837,34 @@ function renderTaskRow(item, bucket) {
     `
     : "";
 
+  const estMinutes = item.estimated_minutes;
+  const estLabel = !item.completed && estMinutes != null ? formatEstimateLabel(estMinutes) : "";
+  const estReason = item.estimate_reason || "Estimated study time — click to adjust";
+  const estClasses = [
+    "estimate-pill",
+    estMinutes != null && Number(estMinutes) <= 30 ? "is-quick-win" : "",
+    item.is_manual_estimate ? "is-manual" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const estimatePillHtml = estLabel
+    ? `<button
+         type="button"
+         class="${estClasses}"
+         data-action="edit-estimate"
+         data-task-key="${escapeHtml(item.task_key)}"
+         title="${escapeHtml(estReason)}"
+         aria-label="Estimated time ${escapeHtml(estLabel)}. ${escapeHtml(estReason)}"
+       >
+         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+           <circle cx="12" cy="12" r="10"></circle>
+           <polyline points="12 6 12 12 16 14"></polyline>
+         </svg>
+         <span>${escapeHtml(estLabel)}</span>
+       </button>`
+    : "";
+
   return `
     <article
       class="${rowClasses}"
@@ -837,6 +898,7 @@ function renderTaskRow(item, bucket) {
       </div>
 
       <div class="task-right">
+        ${estimatePillHtml}
         <div class="due-block">
           <div class="due-relative ${relativeClass}">${escapeHtml(relativeLabel)}</div>
           <div class="due-exact">${escapeHtml(formatExactDue(item.due_at))}</div>
@@ -925,12 +987,21 @@ function renderDashboard() {
     const list = buckets[g.key];
     visibleCount += list.length;
     if (!list.length) continue;
+    let workloadHtml = "";
+    if (g.key !== "completed") {
+      const totalMins = list.reduce((sum, it) => sum + (Number(it.estimated_minutes) || 0), 0);
+      const totalStr = formatWorkloadTotal(totalMins);
+      if (totalStr) {
+        workloadHtml = `<span class="group-workload">· ${escapeHtml(totalStr)}</span>`;
+      }
+    }
     htmlParts.push(`
       <div class="timeline-group ${g.cls}" id="${g.id}">
         <div class="group-header">
           <span class="group-indicator"></span>
           <h3 class="group-title">${g.label}</h3>
           <span class="group-count">${list.length}</span>
+          ${workloadHtml}
         </div>
         <div class="group-list">
           ${list.map((item) => renderTaskRow(item, g.key)).join("")}
@@ -1173,6 +1244,90 @@ function openCalendarModal() {
 function closeCalendarModal() {
   if (!el.calendarModalBackdrop) return;
   el.calendarModalBackdrop.classList.add("hidden");
+}
+
+// ---------------- Time Estimate Popover ----------------
+
+function openEstimatePopover(taskKey, anchorEl) {
+  if (!el.estimatePopover) return;
+  const item = state.items.find((i) => i.task_key === taskKey);
+  if (!item) return;
+
+  if (state.activeEstimateKey === taskKey && !el.estimatePopover.classList.contains("hidden")) {
+    closeEstimatePopover();
+    return;
+  }
+
+  closeFilterDropdowns();
+  state.activeEstimateKey = taskKey;
+
+  const src = item.is_manual_estimate
+    ? "Manual"
+    : item.estimate_source === "gemini"
+      ? "Gemini AI"
+      : "Smart Est.";
+  el.estimatePopoverSource.textContent = src;
+  el.estimatePopoverReason.textContent =
+    item.estimate_reason || "Estimated study time based on task scope.";
+
+  el.estimatePresetGrid.querySelectorAll(".estimate-preset-btn").forEach((btn) => {
+    const mins = Number(btn.dataset.minutes);
+    btn.classList.toggle("active", Number(item.estimated_minutes) === mins);
+  });
+
+  el.estimatePopover.classList.remove("hidden");
+
+  // Position cleanly near anchor button, clamped within viewport bounds
+  const rect = anchorEl.getBoundingClientRect();
+  const popRect = el.estimatePopover.getBoundingClientRect();
+  const pad = 10;
+  let left = rect.right - popRect.width;
+  if (left < pad) left = pad;
+  if (left + popRect.width > window.innerWidth - pad) {
+    left = window.innerWidth - popRect.width - pad;
+  }
+  let top = rect.bottom + 6;
+  if (top + popRect.height > window.innerHeight - pad) {
+    top = Math.max(pad, rect.top - popRect.height - 6);
+  }
+  el.estimatePopover.style.left = `${Math.round(left)}px`;
+  el.estimatePopover.style.top = `${Math.round(top)}px`;
+}
+
+function closeEstimatePopover() {
+  state.activeEstimateKey = null;
+  if (el.estimatePopover) {
+    el.estimatePopover.classList.add("hidden");
+  }
+}
+
+async function updateTaskEstimate(taskKey, payload) {
+  try {
+    const res = await apiFetch(`/api/tasks/${encodeURIComponent(taskKey)}/estimate`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    const est = res.estimate;
+    const item = state.items.find((i) => i.task_key === taskKey);
+    if (item && est) {
+      item.estimated_minutes = est.estimated_minutes;
+      item.estimate_reason = est.estimate_reason;
+      item.is_manual_estimate = Boolean(est.is_manual_estimate);
+      item.estimate_source = est.estimate_source;
+    }
+    closeEstimatePopover();
+    renderDashboard();
+    if (state.activeDetailKey === taskKey) {
+      renderDetailDrawer();
+    }
+    if (payload.reset) {
+      showToast("Estimate reset", `${formatEstimateLabel(est?.estimated_minutes)} (${est?.estimate_source === "gemini" ? "Gemini AI" : "Smart Est."})`, "success");
+    } else {
+      showToast("Estimate updated", `Set to ${formatEstimateLabel(est?.estimated_minutes)}`, "success");
+    }
+  } catch (err) {
+    showToast("Could not update estimate", err.message, "overdue");
+  }
 }
 
 async function copyCalendarUrl() {
@@ -1699,6 +1854,16 @@ function renderDetailDrawer() {
     `);
   }
 
+  if (item.estimated_minutes != null && !item.completed) {
+    metaBoxes.push(`
+      <div class="detail-meta-box">
+        <span class="detail-meta-label">Estimated Time</span>
+        <span class="detail-meta-value mono">${escapeHtml(formatEstimateLabel(item.estimated_minutes))}</span>
+        ${item.estimate_reason ? `<span class="detail-meta-sub" style="font-family:var(--font-sans)">${escapeHtml(item.estimate_reason)}</span>` : ""}
+      </div>
+    `);
+  }
+
   el.detailMetaGrid.innerHTML = metaBoxes.join("");
 
   const quickBtns = [
@@ -1913,7 +2078,40 @@ function bindEvents() {
     if (!e.target.closest(".filter-dropdown")) {
       closeFilterDropdowns();
     }
+    if (
+      state.activeEstimateKey &&
+      !e.target.closest("#estimatePopover") &&
+      !e.target.closest('[data-action="edit-estimate"]')
+    ) {
+      closeEstimatePopover();
+    }
   });
+
+  if (el.quickWinsBtn) {
+    el.quickWinsBtn.addEventListener("click", () => {
+      state.filters.quickWinsOnly = !state.filters.quickWinsOnly;
+      el.quickWinsBtn.classList.toggle("active", state.filters.quickWinsOnly);
+      el.quickWinsBtn.setAttribute("aria-pressed", state.filters.quickWinsOnly ? "true" : "false");
+      renderDashboard();
+    });
+  }
+
+  if (el.estimatePresetGrid) {
+    el.estimatePresetGrid.addEventListener("click", (e) => {
+      const btn = e.target.closest(".estimate-preset-btn[data-minutes]");
+      if (!btn || !state.activeEstimateKey) return;
+      updateTaskEstimate(state.activeEstimateKey, {
+        estimated_minutes: Number(btn.dataset.minutes),
+      });
+    });
+  }
+
+  if (el.estimateResetBtn) {
+    el.estimateResetBtn.addEventListener("click", () => {
+      if (!state.activeEstimateKey) return;
+      updateTaskEstimate(state.activeEstimateKey, { reset: true });
+    });
+  }
 
   el.searchInput.addEventListener("input", () => {
     state.filters.search = el.searchInput.value;
@@ -1967,6 +2165,8 @@ function bindEvents() {
         toggleComplete(source, id, actionBtn.dataset.completed === "1");
       } else if (action === "toggle-mute") {
         toggleMute(source, id, actionBtn.dataset.muted === "1");
+      } else if (action === "edit-estimate") {
+        openEstimatePopover(actionBtn.dataset.taskKey, actionBtn);
       } else if (action === "edit") {
         openEditModal(id);
       } else if (action === "delete") {
@@ -2079,6 +2279,7 @@ function bindEvents() {
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeEstimatePopover();
       closeFilterDropdowns();
       closeDetailDrawer();
       closeDrawer();

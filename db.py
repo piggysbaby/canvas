@@ -151,6 +151,16 @@ def init_db() -> None:
                 first_seen_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS task_estimates (
+                task_id TEXT PRIMARY KEY,
+                estimated_minutes INTEGER NOT NULL,
+                estimate_reason TEXT DEFAULT '',
+                content_hash TEXT DEFAULT '',
+                is_manual_estimate INTEGER NOT NULL DEFAULT 0,
+                estimate_source TEXT DEFAULT 'heuristic',
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -424,6 +434,131 @@ def reconcile_seen_assignments(
     }
 
 
+def get_estimates_map() -> dict[str, dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM task_estimates").fetchall()
+    return {
+        row["task_id"]: {
+            "task_id": row["task_id"],
+            "estimated_minutes": int(row["estimated_minutes"]),
+            "estimate_reason": row["estimate_reason"] or "",
+            "content_hash": row["content_hash"] or "",
+            "is_manual_estimate": bool(row["is_manual_estimate"]),
+            "estimate_source": row["estimate_source"] or "heuristic",
+            "updated_at": row["updated_at"],
+        }
+        for row in rows
+    }
+
+
+def upsert_task_estimates(records: list[dict[str, Any]]) -> None:
+    if not records:
+        return
+    now = utc_now_iso()
+    with get_conn() as conn:
+        for rec in records:
+            conn.execute(
+                """
+                INSERT INTO task_estimates (
+                    task_id, estimated_minutes, estimate_reason, content_hash,
+                    is_manual_estimate, estimate_source, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(task_id) DO UPDATE SET
+                    estimated_minutes = excluded.estimated_minutes,
+                    estimate_reason = excluded.estimate_reason,
+                    content_hash = excluded.content_hash,
+                    is_manual_estimate = excluded.is_manual_estimate,
+                    estimate_source = excluded.estimate_source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(rec["task_id"]),
+                    int(rec["estimated_minutes"]),
+                    str(rec.get("estimate_reason") or ""),
+                    str(rec.get("content_hash") or ""),
+                    1 if rec.get("is_manual_estimate") else 0,
+                    str(rec.get("estimate_source") or "heuristic"),
+                    now,
+                ),
+            )
+
+
+def upsert_single_estimate(
+    task_id: str,
+    estimated_minutes: int,
+    estimate_reason: str,
+    content_hash: str,
+    is_manual_estimate: bool,
+    estimate_source: str,
+) -> dict[str, Any]:
+    rec = {
+        "task_id": task_id,
+        "estimated_minutes": int(estimated_minutes),
+        "estimate_reason": estimate_reason,
+        "content_hash": content_hash,
+        "is_manual_estimate": bool(is_manual_estimate),
+        "estimate_source": estimate_source,
+    }
+    upsert_task_estimates([rec])
+    return rec
+
+
+def get_task_for_estimate(task_id: str) -> Optional[dict[str, Any]]:
+    """Lookup a Canvas item or custom task by task_key (canvas:... or custom:...)."""
+    normalized = task_id.strip()
+    if normalized.isdigit():
+        normalized = f"custom:{normalized}"
+
+    with get_conn() as conn:
+        course_names = {
+            r["id"]: r["name"]
+            for r in conn.execute("SELECT id, name FROM courses").fetchall()
+        }
+        if normalized.startswith("canvas:"):
+            cid_item = normalized[len("canvas:") :]
+            row = conn.execute("SELECT * FROM canvas_items WHERE id = ?", (cid_item,)).fetchone()
+            if not row:
+                return None
+            try:
+                sub_types = json.loads(row["submission_types_json"] or "[]")
+            except Exception:
+                sub_types = []
+            cid = row["course_id"]
+            return {
+                "task_key": normalized,
+                "id": row["id"],
+                "source": "canvas",
+                "course_name": row["course_name"] or (course_names.get(cid, "") if cid else ""),
+                "title": row["title"],
+                "notes": row["description"] or "",
+                "description_html": row["description_html"] or "",
+                "points_possible": row["points_possible"],
+                "submission_types": sub_types if isinstance(sub_types, list) else [],
+            }
+
+        if normalized.startswith("custom:"):
+            raw_num = normalized[len("custom:") :]
+            if not raw_num.isdigit():
+                return None
+            row = conn.execute("SELECT * FROM custom_tasks WHERE id = ?", (int(raw_num),)).fetchone()
+            if not row:
+                return None
+            cid = row["course_id"]
+            return {
+                "task_key": normalized,
+                "id": row["id"],
+                "source": "custom",
+                "course_name": (course_names.get(cid) if cid and cid in course_names else row["course_name"]) or "",
+                "title": row["title"],
+                "notes": row["notes"] or "",
+                "description_html": "",
+                "points_possible": None,
+                "submission_types": [],
+            }
+    return None
+
+
 def get_recently_graded(limit: int = 4, hide_2026: Optional[bool] = None) -> list[dict[str, Any]]:
     if hide_2026 is None:
         hide_2026 = get_hide_2026_subjects()
@@ -536,6 +671,19 @@ def get_dashboard_data() -> dict[str, Any]:
             for r in conn.execute("SELECT key, value FROM app_meta").fetchall()
         }
 
+        estimate_rows = conn.execute("SELECT * FROM task_estimates").fetchall()
+
+    estimates_by_id = {
+        r["task_id"]: {
+            "estimated_minutes": int(r["estimated_minutes"]),
+            "estimate_reason": r["estimate_reason"] or "",
+            "content_hash": r["content_hash"] or "",
+            "is_manual_estimate": bool(r["is_manual_estimate"]),
+            "estimate_source": r["estimate_source"] or "heuristic",
+        }
+        for r in estimate_rows
+    }
+
     raw_hide_2026 = meta.get("hide_2026_subjects")
     hide_2026 = True if (raw_hide_2026 is None or raw_hide_2026 == "") else str(raw_hide_2026).strip().lower() not in ("0", "false", "no", "off")
     hidden_2026_ids = {
@@ -619,6 +767,38 @@ def get_dashboard_data() -> dict[str, Any]:
                 "created_at": r["created_at"],
             }
         )
+
+    # Attach cached time estimates (backfilling active uncached items with fast heuristic)
+    import estimator as _estimator
+
+    backfill_records: list[dict[str, Any]] = []
+    for item in items:
+        tkey = item["task_key"]
+        est = estimates_by_id.get(tkey)
+        if est is None and not item.get("completed"):
+            h = _estimator.heuristic_estimate(item)
+            chash = _estimator.compute_content_hash(item)
+            est = {
+                "estimated_minutes": h["estimated_minutes"],
+                "estimate_reason": h["reason"],
+                "content_hash": chash,
+                "is_manual_estimate": False,
+                "estimate_source": "heuristic",
+            }
+            backfill_records.append({"task_id": tkey, **est})
+        if est is not None:
+            item["estimated_minutes"] = est["estimated_minutes"]
+            item["estimate_reason"] = est["estimate_reason"]
+            item["is_manual_estimate"] = est["is_manual_estimate"]
+            item["estimate_source"] = est["estimate_source"]
+        else:
+            item["estimated_minutes"] = None
+            item["estimate_reason"] = ""
+            item["is_manual_estimate"] = False
+            item["estimate_source"] = ""
+
+    if backfill_records:
+        upsert_task_estimates(backfill_records)
 
     notifications = [dict(r) for r in notif_rows]
     fired_alerts = [f"{r['task_key']}|{r['alert_type']}" for r in fired_rows]
@@ -730,6 +910,7 @@ def delete_custom_task(task_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM custom_tasks WHERE id = ?", (task_id,))
         conn.execute("DELETE FROM notifications WHERE task_key = ?", (f"custom:{task_id}",))
+        conn.execute("DELETE FROM task_estimates WHERE task_id = ?", (f"custom:{task_id}",))
         return cur.rowcount > 0
 
 
