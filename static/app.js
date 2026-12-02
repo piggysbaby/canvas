@@ -27,22 +27,12 @@ const state = {
   quickAddExpanded: false,
   parsedDrafts: [],
   syncing: false,
-  authEnabled: false,
-  authenticated: false,
   timersStarted: false,
   activeDetailKey: null,
 };
 
 // DOM References
 const el = {
-  appShell: document.getElementById("appShell"),
-  loginScreen: document.getElementById("loginScreen"),
-  loginForm: document.getElementById("loginForm"),
-  loginPasswordInput: document.getElementById("loginPasswordInput"),
-  togglePasswordBtn: document.getElementById("togglePasswordBtn"),
-  loginError: document.getElementById("loginError"),
-  loginSubmitBtn: document.getElementById("loginSubmitBtn"),
-  logoutBtn: document.getElementById("logoutBtn"),
   themeColorMeta: document.getElementById("themeColorMeta"),
   appleStatusBarMeta: document.getElementById("appleStatusBarMeta"),
 
@@ -196,9 +186,6 @@ async function apiFetch(url, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && data.auth_required && !url.startsWith("/api/auth/")) {
-      showLoginScreen();
-    }
     const err = new Error(data.error || data.sync?.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.payload = data;
@@ -1706,87 +1693,9 @@ function bindEvents() {
       closeEditModal();
     }
   });
-
-  // Privacy login screen & sign-out
-  el.togglePasswordBtn.addEventListener("click", () => {
-    const isHidden = el.loginPasswordInput.type === "password";
-    el.loginPasswordInput.type = isHidden ? "text" : "password";
-    el.togglePasswordBtn.textContent = isHidden ? "Hide" : "Show";
-    el.togglePasswordBtn.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
-  });
-
-  el.loginForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const password = el.loginPasswordInput.value;
-    if (!password) return;
-    el.loginSubmitBtn.disabled = true;
-    el.loginError.classList.add("hidden");
-    try {
-      await apiFetch("/api/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ password }),
-      });
-      state.authenticated = true;
-      el.loginPasswordInput.value = "";
-      await enterDashboard();
-    } catch (err) {
-      el.loginError.textContent = err.message || "Incorrect password";
-      el.loginError.classList.remove("hidden");
-      el.loginPasswordInput.select();
-    } finally {
-      el.loginSubmitBtn.disabled = false;
-    }
-  });
-
-  el.logoutBtn.addEventListener("click", async () => {
-    try {
-      await apiFetch("/api/auth/logout", { method: "POST" });
-    } catch {
-      // Ignore
-    }
-    state.authenticated = false;
-    closeDetailDrawer();
-    closeDrawer();
-    closeEditModal();
-    showLoginScreen();
-  });
 }
 
-// ---------------- Auth & PWA Bootstrap ----------------
-
-function showLoginScreen() {
-  el.appShell.classList.add("hidden");
-  el.loginScreen.classList.remove("hidden");
-  el.loginError.classList.add("hidden");
-  setTimeout(() => el.loginPasswordInput.focus(), 50);
-}
-
-async function enterDashboard() {
-  el.loginScreen.classList.add("hidden");
-  el.appShell.classList.remove("hidden");
-  el.logoutBtn.classList.toggle("hidden", !state.authEnabled);
-
-  updatePermissionUI();
-  requestNotificationPermission();
-
-  await loadDashboard();
-  syncCanvas({ silent: true });
-
-  if (!state.timersStarted) {
-    state.timersStarted = true;
-    setInterval(() => {
-      if (!state.authenticated && state.authEnabled) return;
-      renderDashboard();
-      renderSyncStatus();
-      checkDueNotifications();
-    }, NOTIF_CHECK_INTERVAL_MS);
-
-    setInterval(() => {
-      if (!state.authenticated && state.authEnabled) return;
-      syncCanvas({ silent: true });
-    }, AUTO_SYNC_INTERVAL_MS);
-  }
-}
+// ---------------- PWA Bootstrap ----------------
 
 function registerServiceWorker() {
   if ("serviceWorker" in navigator) {
@@ -1810,19 +1719,23 @@ async function init() {
   bindEvents();
   registerServiceWorker();
 
-  try {
-    const auth = await apiFetch("/api/auth/status");
-    state.authEnabled = Boolean(auth.auth_enabled);
-    state.authenticated = Boolean(auth.authenticated);
-  } catch {
-    state.authEnabled = false;
-    state.authenticated = true;
-  }
+  updatePermissionUI();
+  requestNotificationPermission();
 
-  if (state.authEnabled && !state.authenticated) {
-    showLoginScreen();
-  } else {
-    await enterDashboard();
+  await loadDashboard();
+  syncCanvas({ silent: true });
+
+  if (!state.timersStarted) {
+    state.timersStarted = true;
+    setInterval(() => {
+      renderDashboard();
+      renderSyncStatus();
+      checkDueNotifications();
+    }, NOTIF_CHECK_INTERVAL_MS);
+
+    setInterval(() => {
+      syncCanvas({ silent: true });
+    }, AUTO_SYNC_INTERVAL_MS);
   }
 }
 

@@ -4,10 +4,8 @@ import json
 import mimetypes
 import os
 import threading
-import time
 import urllib.parse
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -21,47 +19,11 @@ STATIC_DIR = ROOT_DIR / "static"
 SYNC_LOCK = threading.Lock()
 DIGEST_LOCK = threading.Lock()
 
-SESSION_COOKIE_NAME = "ct_session"
-SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
-
 # Ensure modern web/PWA MIME types are registered consistently across OSes
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("image/png", ".png")
-
-
-def get_app_password() -> str:
-    file_env = canvas_client.load_env_file()
-    return (os.environ.get("APP_PASSWORD") or file_env.get("APP_PASSWORD") or "").strip()
-
-
-def _session_signing_key(app_password: str) -> bytes:
-    file_env = canvas_client.load_env_file()
-    extra = (os.environ.get("SESSION_SECRET") or file_env.get("SESSION_SECRET") or "").strip()
-    material = f"canvas-tracker-session-v1:{app_password}:{extra}".encode("utf-8")
-    return hashlib.sha256(material).digest()
-
-
-def create_session_token(app_password: str) -> str:
-    exp = int(time.time()) + SESSION_MAX_AGE
-    payload = str(exp).encode("ascii")
-    sig = hmac.new(_session_signing_key(app_password), payload, hashlib.sha256).hexdigest()
-    return f"{exp}.{sig}"
-
-
-def verify_session_token(token: Optional[str], app_password: str) -> bool:
-    if not token or "." not in token:
-        return False
-    exp_str, sig = token.split(".", 1)
-    if not exp_str.isdigit():
-        return False
-    if int(exp_str) < int(time.time()):
-        return False
-    expected = hmac.new(
-        _session_signing_key(app_password), exp_str.encode("ascii"), hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(sig, expected)
 
 
 def perform_canvas_sync() -> dict[str, Any]:
@@ -191,40 +153,6 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         print(f"[{self.log_date_time_string()}] {self.address_string()} {format % args}", flush=True)
 
-    def _is_https(self) -> bool:
-        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        return proto == "https"
-
-    def _get_session_cookie(self) -> Optional[str]:
-        raw = self.headers.get("Cookie")
-        if not raw:
-            return None
-        jar = SimpleCookie()
-        try:
-            jar.load(raw)
-        except Exception:
-            return None
-        morsel = jar.get(SESSION_COOKIE_NAME)
-        return morsel.value if morsel else None
-
-    def _is_authenticated(self) -> tuple[bool, bool]:
-        """Returns (auth_enabled, is_authenticated)."""
-        app_password = get_app_password()
-        if not app_password:
-            return False, True
-        token = self._get_session_cookie()
-        return True, verify_session_token(token, app_password)
-
-    def _require_auth(self) -> bool:
-        auth_enabled, authed = self._is_authenticated()
-        if auth_enabled and not authed:
-            self._send_json(
-                {"error": "Authentication required", "auth_required": True},
-                status=HTTPStatus.UNAUTHORIZED,
-            )
-            return False
-        return True
-
     def _extract_cron_secret(self, query_params: dict[str, list[str]]) -> str:
         # 1. Query parameter: ?secret=...
         q_secret = (query_params.get("secret") or [""])[0].strip()
@@ -237,12 +165,24 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         # 3. Optional header: X-Cron-Secret
         return (self.headers.get("X-Cron-Secret") or "").strip()
 
+    def _is_same_origin_ui_request(self) -> bool:
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "same-origin":
+            return True
+        origin = (self.headers.get("Origin") or "").strip()
+        host = (self.headers.get("Host") or "").strip().lower()
+        if origin and host:
+            parsed_origin = urllib.parse.urlparse(origin)
+            if (parsed_origin.netloc or "").lower() == host:
+                return True
+        return False
+
     def _authorize_digest_request(
         self,
         query_params: dict[str, list[str]],
         body: Optional[dict[str, Any]] = None,
     ) -> tuple[bool, bool]:
-        """Returns (authorized, is_cron_auth). Allows cron secret without web UI password."""
+        """Returns (authorized, is_cron_auth). Protects cron triggers with CRON_SECRET."""
         _, cron_secret = discord_digest.get_discord_config()
         provided_secret = self._extract_cron_secret(query_params)
 
@@ -251,20 +191,11 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                 return True, True
             return False, False
 
-        auth_enabled, authed = self._is_authenticated()
-        if auth_enabled:
-            return authed, False
-
-        # Local mode (no APP_PASSWORD): allow if CRON_SECRET isn't set,
-        # or if it's a direct loopback manual test POST from the local UI.
         if not cron_secret:
             return True, False
 
-        is_local_loopback = (
-            not self.headers.get("X-Forwarded-For")
-            and self.client_address[0] in ("127.0.0.1", "::1")
-        )
-        if is_local_loopback and body and _truthy_param(body.get("manual")):
+        # Allow the in-app "Send Test Discord Digest" button (same-origin manual POST)
+        if self.command == "POST" and body and _truthy_param(body.get("manual")) and self._is_same_origin_ui_request():
             return True, False
 
         return False, False
@@ -312,7 +243,7 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             err_payload = (
                 {
                     "ok": False,
-                    "error": "Unauthorized. Provide a valid ?secret=..., Authorization: Bearer <CRON_SECRET>, or sign in to the web UI.",
+                    "error": "Unauthorized. Provide a valid ?secret=... or Authorization: Bearer <CRON_SECRET>.",
                 }
                 if verbose
                 else {"ok": False, "error": "Unauthorized"}
@@ -412,7 +343,6 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "canvas_configured": bool(base_url and token),
-                    "auth_enabled": bool(get_app_password()),
                 },
                 head_only=True,
             )
@@ -430,7 +360,6 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "canvas_configured": bool(base_url and token),
-                    "auth_enabled": bool(get_app_password()),
                     "discord_configured": bool(webhook_url),
                     "cron_secret_configured": bool(cron_secret),
                 }
@@ -441,14 +370,7 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             self._handle_discord_digest(parsed)
             return
 
-        if path == "/api/auth/status":
-            auth_enabled, authed = self._is_authenticated()
-            self._send_json({"auth_enabled": auth_enabled, "authenticated": authed})
-            return
-
         if path == "/api/dashboard":
-            if not self._require_auth():
-                return
             base_url, _ = canvas_client.get_canvas_config()
             webhook_url, _ = discord_digest.get_discord_config()
             data = db.get_dashboard_data()
@@ -458,8 +380,6 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/notifications":
-            if not self._require_auth():
-                return
             data = db.get_dashboard_data()
             self._send_json(
                 {
@@ -485,52 +405,8 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid JSON body"}, status=400)
                 return
 
-        if path == "/api/auth/login":
-            app_password = get_app_password()
-            if not app_password:
-                self._send_json({"ok": True, "auth_enabled": False})
-                return
-            provided = str(body.get("password") or "")
-            if not hmac.compare_digest(provided, app_password):
-                self._send_json({"error": "Incorrect password. Please try again."}, status=401)
-                return
-            token = create_session_token(app_password)
-            cookie_parts = [
-                f"{SESSION_COOKIE_NAME}={token}",
-                "Path=/",
-                f"Max-Age={SESSION_MAX_AGE}",
-                "HttpOnly",
-                "SameSite=Lax",
-            ]
-            if self._is_https():
-                cookie_parts.append("Secure")
-            self._send_json(
-                {"ok": True, "auth_enabled": True, "authenticated": True},
-                extra_headers=[("Set-Cookie", "; ".join(cookie_parts))],
-            )
-            return
-
-        if path == "/api/auth/logout":
-            cookie_parts = [
-                f"{SESSION_COOKIE_NAME}=",
-                "Path=/",
-                "Max-Age=0",
-                "HttpOnly",
-                "SameSite=Lax",
-            ]
-            if self._is_https():
-                cookie_parts.append("Secure")
-            self._send_json(
-                {"ok": True},
-                extra_headers=[("Set-Cookie", "; ".join(cookie_parts))],
-            )
-            return
-
         if path.rstrip("/") == "/api/digest/discord":
             self._handle_discord_digest(parsed, body=body)
-            return
-
-        if not self._require_auth():
             return
 
         if path == "/api/sync":
@@ -576,20 +452,14 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, status=404)
 
     def do_PATCH(self) -> None:
-        if not self._require_auth():
-            return
-
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
         try:
             body = self._read_json_body()
         except json.JSONDecodeError:
-            if path.rstrip("/") == "/api/digest/discord":
-                body = {}
-            else:
-                self._send_json({"error": "Invalid JSON body"}, status=400)
-                return
+            self._send_json({"error": "Invalid JSON body"}, status=400)
+            return
 
         if path.startswith("/api/tasks/"):
             raw_id = path[len("/api/tasks/") :]
@@ -617,9 +487,6 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "Not found"}, status=404)
 
     def do_DELETE(self) -> None:
-        if not self._require_auth():
-            return
-
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -651,8 +518,7 @@ def run_server() -> None:
     port = int(os.environ.get("PORT") or env.get("PORT") or "8000")
     host = os.environ.get("HOST") or "0.0.0.0"
     server = ThreadingHTTPServer((host, port), CanvasTrackerHandler)
-    auth_mode = "enabled (APP_PASSWORD set)" if get_app_password() else "disabled (local mode)"
-    print(f"Canvas Tracker running on http://{host}:{port} (auth: {auth_mode})", flush=True)
+    print(f"Canvas Tracker running on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
