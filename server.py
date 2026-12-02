@@ -269,24 +269,57 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
 
         return False, False
 
+    def _minimal_digest_response(
+        self,
+        result: dict[str, Any],
+        status_code: int,
+    ) -> dict[str, Any]:
+        """Build a compact JSON payload guaranteed to stay under 200 bytes for cron schedulers."""
+        ok = bool(result.get("ok"))
+        sent = bool(result.get("sent"))
+        syd_date = result.get("sydney_date") or result.get("date")
+
+        if ok:
+            minimal: dict[str, Any] = {"ok": True, "sent": sent}
+            if result.get("skipped"):
+                minimal["skipped"] = True
+            if result.get("dry_run"):
+                minimal["dry_run"] = True
+            if syd_date:
+                minimal["date"] = syd_date
+            return minimal
+
+        raw_err = str(result.get("error") or f"HTTP {status_code}").replace("\n", " ").strip()
+        if len(raw_err) > 120:
+            raw_err = raw_err[:117].rstrip() + "..."
+        minimal_err: dict[str, Any] = {"ok": False, "sent": False, "error": raw_err}
+        if syd_date:
+            minimal_err["date"] = syd_date
+        return minimal_err
+
     def _handle_discord_digest(
         self,
         parsed: urllib.parse.ParseResult,
         body: Optional[dict[str, Any]] = None,
     ) -> None:
         query_params = urllib.parse.parse_qs(parsed.query)
-        authorized, is_cron_auth = self._authorize_digest_request(query_params, body=body)
-        if not authorized:
-            self._send_json(
-                {
-                    "error": "Unauthorized. Provide a valid ?secret=..., Authorization: Bearer <CRON_SECRET>, or sign in to the web UI.",
-                },
-                status=HTTPStatus.UNAUTHORIZED,
-            )
-            return
-
         payload_body = body or {}
         q_first = lambda k: (query_params.get(k) or [None])[0]
+        verbose = _truthy_param(q_first("verbose")) or _truthy_param(payload_body.get("verbose"))
+
+        authorized, is_cron_auth = self._authorize_digest_request(query_params, body=body)
+        if not authorized:
+            err_payload = (
+                {
+                    "ok": False,
+                    "error": "Unauthorized. Provide a valid ?secret=..., Authorization: Bearer <CRON_SECRET>, or sign in to the web UI.",
+                }
+                if verbose
+                else {"ok": False, "error": "Unauthorized"}
+            )
+            self._send_json(err_payload, status=HTTPStatus.UNAUTHORIZED)
+            return
+
         dry_run = _truthy_param(q_first("dry_run")) or _truthy_param(payload_body.get("dry_run"))
         skip_sync = _truthy_param(q_first("skip_sync")) or _truthy_param(payload_body.get("skip_sync"))
 
@@ -304,7 +337,10 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             dry_run=dry_run,
             skip_sync=skip_sync,
         )
-        self._send_json(result, status=status_code)
+        if verbose:
+            self._send_json(result, status=status_code)
+        else:
+            self._send_json(self._minimal_digest_response(result, status_code), status=status_code)
 
     def _send_json(
         self,
@@ -401,7 +437,7 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/api/digest/discord":
+        if path.rstrip("/") == "/api/digest/discord":
             self._handle_discord_digest(parsed)
             return
 
@@ -443,8 +479,11 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
         except json.JSONDecodeError:
-            self._send_json({"error": "Invalid JSON body"}, status=400)
-            return
+            if path.rstrip("/") == "/api/digest/discord":
+                body = {}
+            else:
+                self._send_json({"error": "Invalid JSON body"}, status=400)
+                return
 
         if path == "/api/auth/login":
             app_password = get_app_password()
@@ -487,7 +526,7 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/api/digest/discord":
+        if path.rstrip("/") == "/api/digest/discord":
             self._handle_discord_digest(parsed, body=body)
             return
 
@@ -546,8 +585,11 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
         except json.JSONDecodeError:
-            self._send_json({"error": "Invalid JSON body"}, status=400)
-            return
+            if path.rstrip("/") == "/api/digest/discord":
+                body = {}
+            else:
+                self._send_json({"error": "Invalid JSON body"}, status=400)
+                return
 
         if path.startswith("/api/tasks/"):
             raw_id = path[len("/api/tasks/") :]

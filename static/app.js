@@ -1135,14 +1135,16 @@ async function sendTestDiscordDigest() {
   el.sendDiscordDigestBtn.textContent = "Sending to Discord…";
 
   try {
-    const res = await apiFetch("/api/digest/discord", {
+    const res = await apiFetch("/api/digest/discord?verbose=1", {
       method: "POST",
-      body: JSON.stringify({ manual: true }),
+      body: JSON.stringify({ manual: true, verbose: true }),
     });
     const c = res.counts || {};
     const summary = res.all_clear
       ? "All clear for today! Digest sent to Discord."
-      : `${c.overdue || 0} overdue · ${c.due_today || 0} today · ${c.due_tomorrow || 0} tomorrow · ${c.next_7_days || 0} next 7d`;
+      : res.counts
+        ? `${c.overdue || 0} overdue · ${c.due_today || 0} today · ${c.due_tomorrow || 0} tomorrow · ${c.next_7_days || 0} next 7d`
+        : `Digest sent for ${res.date || "today"}`;
     showToast("Discord Digest Sent", summary, "success");
     await loadDashboard();
   } catch (err) {
