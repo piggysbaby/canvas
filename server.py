@@ -351,11 +351,18 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
                 mime = f"{mime}; charset=utf-8"
         data = target.read_bytes()
+        etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+            self.end_headers()
+            return
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
-        cache_header = "no-cache" if target.suffix in (".html", ".js", ".css", ".json") else "public, max-age=86400"
-        self.send_header("Cache-Control", cache_header)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache, must-revalidate")
         self.end_headers()
         if not head_only:
             self.wfile.write(data)

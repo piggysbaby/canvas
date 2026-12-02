@@ -1,19 +1,30 @@
-const CACHE_NAME = "canvas-tracker-shell-v6";
+const CACHE_NAME = "canvas-tracker-shell-v7";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
-  "/styles.css",
+  "/styles.css?v=ct3d",
   "/app.js",
   "/parser.js",
-  "/manifest.json",
-  "/icon.svg",
-  "/icon-192.png",
-  "/apple-touch-icon.png",
+  "/manifest.json?v=ct3d",
+  "/icon.svg?v=ct3d",
+  "/icon-192.png?v=ct3d",
+  "/apple-touch-icon.png?v=ct3d",
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          SHELL_ASSETS.map((url) =>
+            fetch(new Request(url, { cache: "reload" }))
+              .then((resp) => (resp.ok ? cache.put(url, resp) : null))
+              .catch(() => null)
+          )
+        )
+      )
+      .catch(() => {})
   );
   self.skipWaiting();
 });
