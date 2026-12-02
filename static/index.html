@@ -6,24 +6,27 @@
   <title>Canvas Tracker</title>
   <meta name="application-name" content="Canvas Tracker" />
   <meta name="description" content="Unified Canvas LMS assignments and custom homework tracker with smart date parsing and reminders." />
-  <meta name="theme-color" content="#09090b" id="themeColorMeta" />
+  <meta name="theme-color" content="#FAFAFA" id="themeColorMeta" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" id="appleStatusBarMeta" />
   <meta name="apple-mobile-web-app-title" content="Canvas Tracker" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="manifest" href="/manifest.json?v=ct3d2" />
   <link rel="icon" type="image/svg+xml" href="/icon-ct3d.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-ct3d-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
-  <link rel="stylesheet" href="/styles.css?v=ct3d2" />
+  <link rel="stylesheet" href="/styles.css?v=linear1" />
 </head>
 <body>
   <!-- Privacy Login Screen (shown only when APP_PASSWORD is set and session is unauthenticated) -->
   <div class="login-screen hidden" id="loginScreen">
     <div class="login-card">
       <div class="login-brand">
-        <img src="/icon-ct3d.svg" alt="" class="login-icon" width="56" height="56" />
+        <img src="/icon-ct3d.svg" alt="" class="login-icon" width="52" height="52" />
         <h1>Canvas Tracker</h1>
         <p class="muted-text">Enter your password to unlock your assignments.</p>
       </div>
@@ -54,22 +57,23 @@
   </div>
 
   <div class="app-shell hidden" id="appShell">
-    <!-- Top Bar -->
+    <!-- Compact Single-Row Top Bar -->
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">
-            <img src="/icon-ct3d.svg" alt="" width="38" height="38" />
+            <img src="/icon-ct3d.svg" alt="" width="28" height="28" />
           </div>
           <div class="brand-text">
             <h1>Canvas Tracker</h1>
-            <div class="sync-status" id="syncStatus">Loading cached tasks…</div>
+            <span class="brand-sep" aria-hidden="true">·</span>
+            <div class="sync-status" id="syncStatus">Loading…</div>
           </div>
         </div>
 
         <div class="topbar-actions">
-          <button type="button" class="btn btn-primary" id="syncBtn" title="Fetch latest courses and assignments from Canvas">
-            <svg class="icon-spin-target" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" class="btn btn-subtle" id="syncBtn" title="Fetch latest courses and assignments from Canvas">
+            <svg class="icon-spin-target" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="23 4 23 10 17 10"></polyline>
               <polyline points="1 20 1 14 7 14"></polyline>
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
@@ -77,17 +81,16 @@
             <span>Sync Canvas</span>
           </button>
 
-          <button type="button" class="btn btn-secondary" id="testNotifTopBtn" title="Send a test desktop and in-app notification">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" class="btn btn-subtle" id="testNotifTopBtn" title="Send a test desktop and in-app notification">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
               <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
             </svg>
-            <span class="hide-sm">Test Notification</span>
-            <span class="show-sm">Test</span>
+            <span class="hide-sm">Test Alert</span>
           </button>
 
-          <button type="button" class="icon-btn notif-bell-btn" id="notifBellBtn" aria-label="Open notifications" title="Notifications">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <button type="button" class="icon-btn notif-bell-btn" id="notifBellBtn" aria-label="Open notifications" title="Notifications & Discord Digest">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
               <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
             </svg>
@@ -95,7 +98,7 @@
           </button>
 
           <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Toggle dark mode" title="Toggle light/dark mode">
-            <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="5"></circle>
               <line x1="12" y1="1" x2="12" y2="3"></line>
               <line x1="12" y1="21" x2="12" y2="23"></line>
@@ -106,13 +109,13 @@
               <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
               <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
             </svg>
-            <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
             </svg>
           </button>
 
           <button type="button" class="icon-btn hidden" id="logoutBtn" aria-label="Sign out" title="Lock / Sign out">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
               <polyline points="16 17 21 12 16 7"></polyline>
               <line x1="21" y1="12" x2="9" y2="12"></line>
@@ -129,100 +132,102 @@
           <strong>Canvas Sync Notice:</strong>
           <span id="syncErrorText"></span>
         </div>
-        <button type="button" class="btn btn-sm btn-secondary" id="retrySyncBtn">Retry</button>
+        <button type="button" class="btn btn-sm btn-subtle" id="retrySyncBtn">Retry</button>
       </div>
 
-      <!-- Quick-Paste Task Box -->
-      <section class="quick-paste-card" aria-labelledby="quickPasteHeading">
-        <div class="quick-paste-header">
-          <div>
-            <h2 id="quickPasteHeading">Quick-Paste Homework</h2>
-            <p class="muted-text">Paste a single note or a multi-line list — dates, times, and Canvas courses are auto-detected.</p>
-          </div>
-          <span class="shortcut-hint">Default date-only time: 11:59 PM · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to save</span>
-        </div>
-
-        <div class="quick-paste-input-wrap">
-          <textarea
-            id="quickPasteInput"
-            rows="2"
-            placeholder='Try: "Finish English essay draft by Thursday 5pm" or paste a bulleted list of homework tasks…'
-            aria-label="Paste homework tasks"
-          ></textarea>
-          <div class="quick-paste-input-actions">
-            <button type="button" class="btn btn-ghost btn-sm hidden" id="clearPasteBtn">Clear</button>
-          </div>
-        </div>
-
-        <!-- Live Editable Preview Area -->
-        <div class="parsed-preview hidden" id="parsedPreview">
-          <div class="parsed-preview-header">
-            <span class="parsed-count" id="parsedCount">1 task detected</span>
-            <div class="parsed-preview-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="saveParsedBtn">Save Task</button>
-            </div>
-          </div>
-          <div class="parsed-list" id="parsedList"></div>
-        </div>
-      </section>
-
-      <!-- Summary Stat Pills -->
-      <section class="stats-grid" aria-label="Assignment summary">
-        <button type="button" class="stat-card stat-overdue" data-jump="group-overdue">
-          <span class="stat-label">Overdue</span>
-          <span class="stat-value" id="statOverdue">0</span>
-        </button>
-        <button type="button" class="stat-card stat-today" data-jump="group-today">
-          <span class="stat-label">Due Today</span>
-          <span class="stat-value" id="statToday">0</span>
-        </button>
-        <button type="button" class="stat-card stat-week" data-jump="group-week">
-          <span class="stat-label">This Week</span>
-          <span class="stat-value" id="statWeek">0</span>
-        </button>
-        <button type="button" class="stat-card stat-later" data-jump="group-later">
-          <span class="stat-label">Later</span>
-          <span class="stat-value" id="statLater">0</span>
-        </button>
-        <button type="button" class="stat-card stat-done" data-jump="group-completed">
-          <span class="stat-label">Completed</span>
-          <span class="stat-value" id="statDone">0</span>
-        </button>
-      </section>
-
-      <!-- Filter Toolbar -->
-      <section class="filter-bar" aria-label="Filter assignments">
-        <div class="segmented-control" role="tablist" aria-label="Filter by source">
-          <button type="button" class="seg-btn active" data-source="all" role="tab" aria-selected="true">All</button>
-          <button type="button" class="seg-btn" data-source="canvas" role="tab" aria-selected="false">
-            <span class="dot dot-canvas"></span>Canvas
+      <!-- Unified Inline Filter Tabs + Controls Toolbar -->
+      <section class="toolbar" aria-label="Views and filters">
+        <nav class="view-tabs" role="tablist" aria-label="Assignment views">
+          <button type="button" class="view-tab active" data-view="upcoming" role="tab" aria-selected="true">
+            <span>Upcoming</span>
+            <span class="tab-count" id="tabCountUpcoming">0</span>
           </button>
-          <button type="button" class="seg-btn" data-source="custom" role="tab" aria-selected="false">
-            <span class="dot dot-custom"></span>Custom
+          <button type="button" class="view-tab" data-view="week" role="tab" aria-selected="false">
+            <span>This Week</span>
+            <span class="tab-count" id="tabCountWeek">0</span>
           </button>
-        </div>
+          <button type="button" class="view-tab" data-view="later" role="tab" aria-selected="false">
+            <span>Later</span>
+            <span class="tab-count" id="tabCountLater">0</span>
+          </button>
+          <button type="button" class="view-tab view-tab-overdue" data-view="overdue" role="tab" aria-selected="false">
+            <span>Overdue</span>
+            <span class="tab-count" id="tabCountOverdue">0</span>
+          </button>
+          <button type="button" class="view-tab" data-view="completed" role="tab" aria-selected="false">
+            <span>Completed</span>
+            <span class="tab-count" id="tabCountCompleted">0</span>
+          </button>
+        </nav>
 
-        <div class="filter-controls">
+        <div class="toolbar-filters">
           <select id="courseFilter" class="select-input" aria-label="Filter by course">
-            <option value="all">All courses</option>
+            <option value="all">All subjects</option>
+          </select>
+
+          <select id="sourceFilter" class="select-input source-select" aria-label="Filter by source">
+            <option value="all">All sources</option>
+            <option value="canvas">Canvas only</option>
+            <option value="custom">Custom only</option>
           </select>
 
           <div class="search-wrap">
-            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input type="search" id="searchInput" class="text-input search-input" placeholder="Search tasks…" aria-label="Search tasks" />
+            <input type="search" id="searchInput" class="text-input search-input" placeholder="Search…" aria-label="Search tasks" />
           </div>
 
           <label class="toggle-chip" title="Show Canvas assignments that have no due date">
             <input type="checkbox" id="showUndatedToggle" />
-            <span>Show undated</span>
+            <span>Undated</span>
           </label>
         </div>
       </section>
 
-      <!-- Unified Timeline Dashboard -->
+      <!-- Sleek Single-Line Expandable Quick-Add Bar -->
+      <section class="quick-add-bar" id="quickAddBar" aria-label="Add custom task">
+        <button type="button" class="quick-add-trigger" id="quickAddTrigger" aria-expanded="false" aria-controls="quickAddComposer">
+          <span class="quick-add-plus" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+          </span>
+          <span class="quick-add-placeholder">Add custom task or paste homework notes…</span>
+          <span class="quick-add-hint hide-sm">Auto-parses dates &amp; subjects</span>
+        </button>
+
+        <div class="quick-add-composer hidden" id="quickAddComposer">
+          <div class="quick-paste-input-wrap">
+            <textarea
+              id="quickPasteInput"
+              rows="2"
+              placeholder='Type or paste a list — e.g. "Finish English essay draft by Thursday 5pm"'
+              aria-label="Paste homework tasks"
+            ></textarea>
+          </div>
+
+          <!-- Live Editable Preview Area -->
+          <div class="parsed-preview hidden" id="parsedPreview">
+            <div class="parsed-preview-header">
+              <span class="parsed-count" id="parsedCount">1 task parsed</span>
+            </div>
+            <div class="parsed-list" id="parsedList"></div>
+          </div>
+
+          <div class="quick-add-footer">
+            <span class="shortcut-hint">Date-only defaults to 11:59 PM · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to save</span>
+            <div class="quick-add-footer-actions">
+              <button type="button" class="btn btn-ghost btn-sm" id="clearPasteBtn">Cancel</button>
+              <button type="button" class="btn btn-primary btn-sm" id="saveParsedBtn" disabled>Save Task</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Unified Flat Hairline Timeline -->
       <section class="timeline" id="timeline" aria-live="polite"></section>
     </main>
   </div>
@@ -236,7 +241,7 @@
         <div class="perm-status" id="permStatus">Checking permission…</div>
       </div>
       <button type="button" class="icon-btn" id="closeDrawerBtn" aria-label="Close notifications">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="18" y1="6" x2="6" y2="18"></line>
           <line x1="6" y1="6" x2="18" y2="18"></line>
         </svg>
@@ -245,9 +250,9 @@
 
     <div class="drawer-toolbar">
       <button type="button" class="btn btn-primary btn-sm" id="testNotifDrawerBtn">Test Notification</button>
-      <button type="button" class="btn btn-secondary btn-sm hidden" id="enablePermBtn">Enable Desktop Alerts</button>
+      <button type="button" class="btn btn-subtle btn-sm hidden" id="enablePermBtn">Enable Alerts</button>
       <div class="drawer-toolbar-right">
-        <button type="button" class="btn btn-ghost btn-sm" id="markAllReadBtn">Mark all read</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="markAllReadBtn">Mark read</button>
         <button type="button" class="btn btn-ghost btn-sm" id="clearNotifsBtn">Clear</button>
       </div>
     </div>
@@ -255,7 +260,7 @@
     <div class="discord-digest-panel" id="discordDigestPanel">
       <div class="discord-digest-info">
         <div class="discord-digest-title">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/>
           </svg>
           <span>Discord Morning Digest</span>
@@ -281,7 +286,7 @@
           <h2 class="detail-title" id="detailTitle">Assignment Details</h2>
         </div>
         <button type="button" class="icon-btn detail-close-btn" id="closeDetailBtn" aria-label="Close assignment details">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
@@ -301,7 +306,7 @@
       <section class="detail-section hidden" id="detailRubricSection" aria-labelledby="detailRubricHeading">
         <div class="detail-section-header">
           <h3 class="detail-section-title" id="detailRubricHeading">Rubric</h3>
-          <span class="tag tag-points" id="detailRubricTotal"></span>
+          <span class="meta-pill meta-pill-mono" id="detailRubricTotal"></span>
         </div>
         <div class="rubric-list" id="detailRubricList"></div>
       </section>
@@ -320,7 +325,7 @@
       <div class="modal-header">
         <h3 id="editModalTitle">Edit Custom Task</h3>
         <button type="button" class="icon-btn" id="closeEditModalBtn" aria-label="Close modal">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
@@ -338,7 +343,7 @@
             <input type="datetime-local" id="editTaskDue" class="text-input" />
           </label>
           <label class="field">
-            <span>Course</span>
+            <span>Subject</span>
             <select id="editTaskCourse" class="select-input"></select>
           </label>
         </div>

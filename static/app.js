@@ -17,13 +17,14 @@ const state = {
   canvasBaseUrl: "",
   discordConfigured: false,
   sendingDigest: false,
+  activeView: "upcoming", // upcoming | week | later | overdue | completed
   filters: {
     source: "all",
     course: "all",
     search: "",
     showUndated: false,
   },
-  completedExpanded: false,
+  quickAddExpanded: false,
   parsedDrafts: [],
   syncing: false,
   authEnabled: false,
@@ -56,6 +57,20 @@ const el = {
   notifBadge: document.getElementById("notifBadge"),
   themeToggleBtn: document.getElementById("themeToggleBtn"),
 
+  tabCountUpcoming: document.getElementById("tabCountUpcoming"),
+  tabCountWeek: document.getElementById("tabCountWeek"),
+  tabCountLater: document.getElementById("tabCountLater"),
+  tabCountOverdue: document.getElementById("tabCountOverdue"),
+  tabCountCompleted: document.getElementById("tabCountCompleted"),
+
+  courseFilter: document.getElementById("courseFilter"),
+  sourceFilter: document.getElementById("sourceFilter"),
+  searchInput: document.getElementById("searchInput"),
+  showUndatedToggle: document.getElementById("showUndatedToggle"),
+
+  quickAddBar: document.getElementById("quickAddBar"),
+  quickAddTrigger: document.getElementById("quickAddTrigger"),
+  quickAddComposer: document.getElementById("quickAddComposer"),
   quickPasteInput: document.getElementById("quickPasteInput"),
   clearPasteBtn: document.getElementById("clearPasteBtn"),
   parsedPreview: document.getElementById("parsedPreview"),
@@ -63,15 +78,6 @@ const el = {
   parsedList: document.getElementById("parsedList"),
   saveParsedBtn: document.getElementById("saveParsedBtn"),
 
-  statOverdue: document.getElementById("statOverdue"),
-  statToday: document.getElementById("statToday"),
-  statWeek: document.getElementById("statWeek"),
-  statLater: document.getElementById("statLater"),
-  statDone: document.getElementById("statDone"),
-
-  courseFilter: document.getElementById("courseFilter"),
-  searchInput: document.getElementById("searchInput"),
-  showUndatedToggle: document.getElementById("showUndatedToggle"),
   timeline: document.getElementById("timeline"),
 
   drawerBackdrop: document.getElementById("drawerBackdrop"),
@@ -114,7 +120,7 @@ const el = {
   toastContainer: document.getElementById("toastContainer"),
 };
 
-// ---------------- Utilities ----------------
+// ---------------- Formatting & Utilities ----------------
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -123,6 +129,63 @@ function escapeHtml(str) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function formatCourseName(rawName) {
+  if (!rawName) return "";
+  let cleaned = String(rawName).trim();
+  // Remove leading year/stage prefixes like "Year 12 ", "Yr 11 ", "Stage 6 ", "2026 "
+  cleaned = cleaned.replace(/^(?:20\d{2}\s*[-–:]?\s*)?(?:(?:year|yr)\s*\d{1,2}|stage\s*\d)\s*[-–:]?\s*/i, "");
+  // Remove trailing academic year / term markers like " 2027", " (2026)", " - 2027", " Term 4"
+  cleaned = cleaned.replace(/\s*(?:[-–]\s*)?(?:\(?\s*20\d{2}\s*\)?|\bterm\s*\d\b|\bsem(?:ester)?\s*\d\b)\s*$/i, "");
+  // Second pass in case both a term and year trailed
+  cleaned = cleaned.replace(/\s*(?:[-–]\s*)?\(?\s*20\d{2}\s*\)?\s*$/i, "");
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
+  return cleaned || String(rawName).trim();
+}
+
+function buildDisambiguatedCourseLabels(courses) {
+  const baseNames = new Map();
+  const counts = new Map();
+  for (const c of courses) {
+    const clean = formatCourseName(c.name);
+    baseNames.set(String(c.id), clean);
+    counts.set(clean.toLowerCase(), (counts.get(clean.toLowerCase()) || 0) + 1);
+  }
+  const labels = new Map();
+  for (const c of courses) {
+    const id = String(c.id);
+    const clean = baseNames.get(id);
+    if ((counts.get(clean.toLowerCase()) || 0) > 1) {
+      const yearMatch = String(c.name || "").match(/\b(20\d{2})\b/);
+      labels.set(id, yearMatch ? `${clean} (${yearMatch[1]})` : c.name);
+    } else {
+      labels.set(id, clean);
+    }
+  }
+  return labels;
+}
+
+function extractWeighting(item) {
+  const plainFromHtml = (item.description_html || "").replace(/<[^>]+>/g, " ");
+  const text = `${item.title || ""} ${item.notes || ""} ${plainFromHtml}`;
+  if (!text.trim()) return "";
+
+  const patterns = [
+    /\bweight(?:ing)?\s*[:=\-–]?\s*(\d{1,3}(?:\.\d+)?)\s*%/i,
+    /\bworth\s+(\d{1,3}(?:\.\d+)?)\s*%/i,
+    /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:weighting|weight|of\s+(?:final|total|course|overall|assessment))/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) {
+      const val = parseFloat(m[1]);
+      if (val > 0 && val <= 100) {
+        return `${Number.isInteger(val) ? val : val}%`;
+      }
+    }
+  }
+  return "";
 }
 
 async function apiFetch(url, options = {}) {
@@ -172,20 +235,20 @@ function formatRelativeTime(isoStr) {
   const calendarDays = Math.round((startOfDueDay.getTime() - startOfToday.getTime()) / 86400000);
 
   if (diffMs < 0) {
-    if (mins < 1) return "Just overdue";
-    if (mins < 60) return `Overdue by ${mins}m`;
-    if (hours < 24) return `Overdue by ${hours}h`;
+    if (mins < 1) return "Overdue";
+    if (mins < 60) return `-${mins}m`;
+    if (hours < 24) return `-${hours}h`;
     const pastDays = Math.max(1, Math.abs(calendarDays));
-    return `Overdue by ${pastDays}d`;
+    return `-${pastDays}d overdue`;
   }
   if (mins < 1) return "Due now";
-  if (mins < 60) return `Due in ${mins}m`;
+  if (mins < 60) return `in ${mins}m`;
   if (calendarDays === 0) {
-    return remMins > 0 && hours < 6 ? `Due in ${hours}h ${remMins}m` : `Due in ${hours}h`;
+    return remMins > 0 && hours < 6 ? `in ${hours}h ${remMins}m` : `in ${hours}h`;
   }
-  if (calendarDays === 1) return "Due tomorrow";
-  if (calendarDays < 7) return `Due in ${calendarDays} days`;
-  return `In ${calendarDays} days`;
+  if (calendarDays === 1) return "Tomorrow";
+  if (calendarDays < 7) return `in ${calendarDays}d`;
+  return `in ${calendarDays}d`;
 }
 
 function formatExactDue(isoStr) {
@@ -218,7 +281,7 @@ function formatAgo(isoStr) {
 
 function applyThemeMeta(theme) {
   if (el.themeColorMeta) {
-    el.themeColorMeta.setAttribute("content", theme === "dark" ? "#111827" : "#2563eb");
+    el.themeColorMeta.setAttribute("content", theme === "dark" ? "#0D0F12" : "#FAFAFA");
   }
   if (el.appleStatusBarMeta) {
     el.appleStatusBarMeta.setAttribute("content", theme === "dark" ? "black-translucent" : "default");
@@ -278,7 +341,7 @@ async function syncCanvas({ silent = false } = {}) {
   state.syncing = true;
   el.syncBtn.disabled = true;
   el.syncBtn.classList.add("spinning");
-  el.syncStatus.textContent = "Syncing with Canvas…";
+  el.syncStatus.textContent = "Syncing…";
 
   try {
     const res = await apiFetch("/api/sync", { method: "POST" });
@@ -286,7 +349,7 @@ async function syncCanvas({ silent = false } = {}) {
     el.syncErrorBanner.classList.add("hidden");
     if (!silent) {
       const c = res.sync.counts || { courses: 0, items: 0 };
-      showToast("Canvas Synced", `${c.courses} active courses · ${c.items} assignments/events`, "success");
+      showToast("Canvas Synced", `${c.courses} subjects · ${c.items} items`, "success");
     }
     checkDueNotifications();
   } catch (err) {
@@ -311,9 +374,9 @@ function renderSyncStatus() {
   const lastErr = state.meta.last_sync_error;
   const courseCount = state.courses.length;
   if (lastAt) {
-    el.syncStatus.textContent = `Synced ${formatAgo(lastAt)} · ${courseCount} active course${courseCount === 1 ? "" : "s"}`;
+    el.syncStatus.textContent = `Synced ${formatAgo(lastAt)} · ${courseCount} subjects`;
   } else {
-    el.syncStatus.textContent = "Not yet synced with Canvas";
+    el.syncStatus.textContent = "Not yet synced";
   }
   if (state.meta.last_sync_status === "error" && lastErr) {
     el.syncErrorText.textContent = lastErr;
@@ -326,12 +389,14 @@ function renderSyncStatus() {
 // ---------------- Course Options ----------------
 
 function populateCourseDropdowns() {
+  const labels = buildDisambiguatedCourseLabels(state.courses);
   const prevFilter = el.courseFilter.value || "all";
-  const options = ['<option value="all">All courses</option>'];
+  const options = ['<option value="all">All subjects</option>'];
   for (const c of state.courses) {
-    options.push(`<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`);
+    const label = labels.get(String(c.id)) || formatCourseName(c.name);
+    options.push(`<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`);
   }
-  options.push('<option value="__none__">No course / General</option>');
+  options.push('<option value="__none__">General / No subject</option>');
   el.courseFilter.innerHTML = options.join("");
   if ([...el.courseFilter.options].some((o) => o.value === prevFilter)) {
     el.courseFilter.value = prevFilter;
@@ -340,38 +405,71 @@ function populateCourseDropdowns() {
     state.filters.course = "all";
   }
 
-  // Edit modal course dropdown
-  const modalOptions = ['<option value="">No course</option>'];
+  const modalOptions = ['<option value="">No subject</option>'];
   for (const c of state.courses) {
-    modalOptions.push(`<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`);
+    const label = labels.get(String(c.id)) || formatCourseName(c.name);
+    modalOptions.push(`<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`);
   }
   el.editTaskCourse.innerHTML = modalOptions.join("");
 }
 
 function buildCourseSelectHtml(selectedId) {
-  const opts = [`<option value="">No course</option>`];
+  const labels = buildDisambiguatedCourseLabels(state.courses);
+  const opts = ['<option value="">No subject</option>'];
   for (const c of state.courses) {
     const sel = String(c.id) === String(selectedId) ? " selected" : "";
-    opts.push(`<option value="${escapeHtml(c.id)}"${sel}>${escapeHtml(c.name)}</option>`);
+    const label = labels.get(String(c.id)) || formatCourseName(c.name);
+    opts.push(`<option value="${escapeHtml(c.id)}"${sel}>${escapeHtml(label)}</option>`);
   }
   return opts.join("");
 }
 
-// ---------------- Quick-Paste Box ----------------
+// ---------------- Expandable Single-Line Quick-Add Bar ----------------
+
+function expandQuickAdd() {
+  if (state.quickAddExpanded) {
+    el.quickPasteInput.focus();
+    return;
+  }
+  state.quickAddExpanded = true;
+  el.quickAddBar.classList.add("is-expanded");
+  el.quickAddTrigger.classList.add("hidden");
+  el.quickAddTrigger.setAttribute("aria-expanded", "true");
+  el.quickAddComposer.classList.remove("hidden");
+  el.quickPasteInput.focus();
+}
+
+function collapseQuickAdd({ clear = false } = {}) {
+  if (clear) {
+    el.quickPasteInput.value = "";
+    state.parsedDrafts = [];
+    el.parsedPreview.classList.add("hidden");
+    el.parsedList.innerHTML = "";
+    el.saveParsedBtn.disabled = true;
+    el.saveParsedBtn.textContent = "Save Task";
+  }
+  state.quickAddExpanded = false;
+  el.quickAddBar.classList.remove("is-expanded");
+  el.quickAddComposer.classList.add("hidden");
+  el.quickAddTrigger.classList.remove("hidden");
+  el.quickAddTrigger.setAttribute("aria-expanded", "false");
+}
 
 function updateQuickPastePreview() {
   const text = el.quickPasteInput.value;
-  el.clearPasteBtn.classList.toggle("hidden", !text.trim());
   const parsed = parsePastedInput(text, state.courses, new Date());
   state.parsedDrafts = parsed;
 
   if (!parsed.length) {
     el.parsedPreview.classList.add("hidden");
     el.parsedList.innerHTML = "";
+    el.saveParsedBtn.disabled = true;
+    el.saveParsedBtn.textContent = "Save Task";
     return;
   }
 
   el.parsedPreview.classList.remove("hidden");
+  el.saveParsedBtn.disabled = false;
   renderParsedDrafts();
 }
 
@@ -380,12 +478,15 @@ function renderParsedDrafts() {
   if (!drafts.length) {
     el.parsedPreview.classList.add("hidden");
     el.parsedList.innerHTML = "";
+    el.saveParsedBtn.disabled = true;
+    el.saveParsedBtn.textContent = "Save Task";
     return;
   }
 
   el.parsedCount.textContent =
     drafts.length === 1 ? "1 task parsed — tweak before saving" : `${drafts.length} tasks parsed — tweak before saving`;
   el.saveParsedBtn.textContent = drafts.length === 1 ? "Save Task" : `Save All (${drafts.length})`;
+  el.saveParsedBtn.disabled = false;
 
   el.parsedList.innerHTML = drafts
     .map(
@@ -404,11 +505,11 @@ function renderParsedDrafts() {
           value="${escapeHtml(d.dueLocal)}"
           aria-label="Parsed due date and time"
         />
-        <select class="select-input draft-course" aria-label="Course">
+        <select class="select-input draft-course" aria-label="Subject">
           ${buildCourseSelectHtml(d.courseId)}
         </select>
         <button type="button" class="parsed-remove-btn" data-remove-idx="${idx}" title="Remove this task" aria-label="Remove parsed task">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
           </svg>
@@ -428,7 +529,10 @@ async function saveParsedDrafts() {
     const dueLocal = row.querySelector(".draft-due").value;
     const courseSelect = row.querySelector(".draft-course");
     const courseId = courseSelect.value || null;
-    const courseName = courseId ? courseSelect.options[courseSelect.selectedIndex]?.textContent || "" : "";
+    const matchedCourse = courseId
+      ? state.courses.find((c) => String(c.id) === String(courseId))
+      : null;
+    const courseName = matchedCourse ? matchedCourse.name : "";
     if (!title) continue;
     payloadTasks.push({
       title,
@@ -450,10 +554,7 @@ async function saveParsedDrafts() {
       method: "POST",
       body: JSON.stringify({ tasks: payloadTasks }),
     });
-    el.quickPasteInput.value = "";
-    state.parsedDrafts = [];
-    el.parsedPreview.classList.add("hidden");
-    el.clearPasteBtn.classList.add("hidden");
+    collapseQuickAdd({ clear: true });
     await loadDashboard();
     showToast(
       payloadTasks.length === 1 ? "Task added" : `${payloadTasks.length} tasks added`,
@@ -462,12 +563,11 @@ async function saveParsedDrafts() {
     );
   } catch (err) {
     showToast("Could not save task", err.message, "overdue");
-  } finally {
     el.saveParsedBtn.disabled = false;
   }
 }
 
-// ---------------- Dashboard Grouping & Rendering ----------------
+// ---------------- Dashboard Grouping & Flat Hairline Rendering ----------------
 
 function classifyItem(item, now) {
   if (item.completed) return "completed";
@@ -498,7 +598,7 @@ function getFilteredItems() {
     }
     if (!showUndated && item.source === "canvas" && !item.due_at) return false;
     if (q) {
-      const hay = `${item.title} ${item.course_name} ${item.notes}`.toLowerCase();
+      const hay = `${item.title} ${item.course_name} ${formatCourseName(item.course_name)} ${item.notes}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -514,46 +614,44 @@ function sortItemsByDue(items) {
   });
 }
 
-function renderTaskCard(item, bucket) {
+function renderTaskRow(item, bucket) {
   const isCanvas = item.source === "canvas";
   const isOverdue = bucket === "overdue";
   const isToday = bucket === "today";
 
-  const cardClasses = [
-    "task-card",
-    isOverdue ? "is-overdue" : "",
-    isToday ? "is-today" : "",
+  const rowClasses = [
+    "task-row",
     item.completed ? "is-completed" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
-  const titleHtml = `<span class="task-title">${escapeHtml(item.title)}</span>`;
+  const cleanCourse = formatCourseName(item.course_name);
+  const weighting = extractWeighting(item);
+  const subjectColor = item.course_color || (isCanvas ? "#2563EB" : "#6D28D9");
 
-  const sourceTag = isCanvas
-    ? `<span class="tag tag-canvas"><span class="dot dot-canvas"></span>Canvas</span>`
-    : `<span class="tag tag-custom"><span class="dot dot-custom"></span>Custom</span>`;
-
-  const courseTag = item.course_name
-    ? `<span class="tag tag-course"><span class="dot" style="background:${escapeHtml(item.course_color || "#2563eb")}"></span>${escapeHtml(item.course_name)}</span>`
-    : "";
-
-  const submittedTag =
-    isCanvas && item.canvas_submitted
-      ? `<span class="tag tag-submitted">Submitted on Canvas</span>`
-      : "";
-
-  const pointsTag =
-    isCanvas && item.points_possible != null && Number(item.points_possible) > 0
-      ? `<span class="tag tag-points">${escapeHtml(formatPointsValue(item.points_possible))}</span>`
-      : "";
-
-  const rubricTag =
-    isCanvas && Array.isArray(item.rubric) && item.rubric.length > 0
-      ? `<span class="tag tag-points">Rubric</span>`
-      : "";
-
-  const mutedTag = item.muted ? `<span class="tag tag-muted">Muted</span>` : "";
+  const metaParts = [];
+  if (cleanCourse) {
+    metaParts.push(`<span class="subject-label">${escapeHtml(cleanCourse)}</span>`);
+  }
+  if (!isCanvas) {
+    metaParts.push(`<span class="meta-pill meta-pill-custom">Custom</span>`);
+  }
+  if (weighting) {
+    metaParts.push(`<span class="meta-pill meta-pill-weight meta-pill-mono">${escapeHtml(weighting)}</span>`);
+  }
+  if (isCanvas && item.points_possible != null && Number(item.points_possible) > 0) {
+    metaParts.push(`<span class="meta-pill meta-pill-mono">${escapeHtml(formatPointsValue(item.points_possible))}</span>`);
+  }
+  if (isCanvas && item.canvas_submitted) {
+    metaParts.push(`<span class="meta-pill meta-pill-submitted">Submitted</span>`);
+  }
+  if (isCanvas && Array.isArray(item.rubric) && item.rubric.length > 0) {
+    metaParts.push(`<span class="meta-pill meta-pill-mono">Rubric</span>`);
+  }
+  if (item.muted) {
+    metaParts.push(`<span class="meta-pill meta-pill-muted">Muted</span>`);
+  }
 
   const relativeClass = isOverdue
     ? "urgent-overdue"
@@ -564,20 +662,20 @@ function renderTaskCard(item, bucket) {
         : "";
 
   const relativeLabel = item.completed
-    ? "Completed"
+    ? "Done"
     : item.due_at
       ? formatRelativeTime(item.due_at)
-      : "No due date";
+      : "Undated";
 
   const muteIcon = item.muted
-    ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    ? `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
          <path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path>
          <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path>
          <path d="M18 8a6 6 0 0 0-9.33-5"></path>
          <line x1="1" y1="1" x2="23" y2="23"></line>
        </svg>`
-    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    : `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
        </svg>`;
@@ -585,7 +683,7 @@ function renderTaskCard(item, bucket) {
   const canvasLinkAction =
     isCanvas && item.html_url
       ? `<a class="mini-action-btn" href="${escapeHtml(item.html_url)}" target="_blank" rel="noopener noreferrer" title="Open in Canvas" aria-label="Open in Canvas">
-           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
              <polyline points="15 3 21 3 21 9"></polyline>
              <line x1="10" y1="14" x2="21" y2="3"></line>
@@ -596,13 +694,13 @@ function renderTaskCard(item, bucket) {
   const customActions = !isCanvas
     ? `
       <button type="button" class="mini-action-btn" data-action="edit" data-id="${escapeHtml(item.id)}" title="Edit task" aria-label="Edit task">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
         </svg>
       </button>
       <button type="button" class="mini-action-btn danger" data-action="delete" data-id="${escapeHtml(item.id)}" title="Delete task" aria-label="Delete task">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="3 6 5 6 21 6"></polyline>
           <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
           <path d="M10 11v6"></path>
@@ -613,7 +711,14 @@ function renderTaskCard(item, bucket) {
     : "";
 
   return `
-    <article class="${cardClasses}" data-task-key="${escapeHtml(item.task_key)}" tabindex="0" role="button" aria-label="View details for ${escapeHtml(item.title)}">
+    <article
+      class="${rowClasses}"
+      style="--subject-color:${escapeHtml(subjectColor)}"
+      data-task-key="${escapeHtml(item.task_key)}"
+      tabindex="0"
+      role="button"
+      aria-label="View details for ${escapeHtml(item.title)}"
+    >
       <div class="task-left">
         <button
           type="button"
@@ -625,21 +730,15 @@ function renderTaskCard(item, bucket) {
           title="${item.completed ? "Mark incomplete" : "Mark complete"}"
           aria-label="${item.completed ? "Mark incomplete" : "Mark complete"}"
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </button>
         <div class="task-body">
-          <div class="task-title-row">${titleHtml}</div>
-          ${item.notes ? `<p class="task-notes">${escapeHtml(item.notes)}</p>` : ""}
-          <div class="task-meta">
-            ${sourceTag}
-            ${courseTag}
-            ${submittedTag}
-            ${pointsTag}
-            ${rubricTag}
-            ${mutedTag}
+          <div class="task-title-row">
+            <span class="task-title">${escapeHtml(item.title)}</span>
           </div>
+          ${metaParts.length ? `<div class="task-meta">${metaParts.join("")}</div>` : ""}
         </div>
       </div>
 
@@ -688,82 +787,81 @@ function renderDashboard() {
   for (const key of Object.keys(buckets)) {
     buckets[key] = sortItemsByDue(buckets[key]);
   }
-  // Completed items look best with most recently due at top
   buckets.completed.reverse();
 
-  el.statOverdue.textContent = String(buckets.overdue.length);
-  el.statToday.textContent = String(buckets.today.length);
-  el.statWeek.textContent = String(buckets.week.length);
-  el.statLater.textContent = String(buckets.later.length);
-  el.statDone.textContent = String(buckets.completed.length);
+  const upcomingCount = buckets.overdue.length + buckets.today.length + buckets.week.length + buckets.later.length;
+  const thisWeekCount = buckets.today.length + buckets.week.length;
 
-  const activeGroups = [
-    { key: "overdue", id: "group-overdue", label: "Overdue", cls: "group-overdue" },
-    { key: "today", id: "group-today", label: "Due Today", cls: "group-today" },
-    { key: "week", id: "group-week", label: "This Week", cls: "group-week" },
-    { key: "later", id: "group-later", label: "Later", cls: "group-later" },
-  ];
+  el.tabCountUpcoming.textContent = String(upcomingCount);
+  el.tabCountWeek.textContent = String(thisWeekCount);
+  el.tabCountLater.textContent = String(buckets.later.length);
+  el.tabCountOverdue.textContent = String(buckets.overdue.length);
+  el.tabCountCompleted.textContent = String(buckets.completed.length);
+
+  const overdueTab = document.querySelector('.view-tab[data-view="overdue"]');
+  if (overdueTab) {
+    overdueTab.classList.toggle("has-items", buckets.overdue.length > 0);
+  }
+
+  let groupsToRender = [];
+  if (state.activeView === "upcoming") {
+    groupsToRender = [
+      { key: "overdue", id: "group-overdue", label: "Overdue", cls: "group-overdue" },
+      { key: "today", id: "group-today", label: "Due Today", cls: "group-today" },
+      { key: "week", id: "group-week", label: "This Week", cls: "group-week" },
+      { key: "later", id: "group-later", label: "Later", cls: "group-later" },
+    ];
+  } else if (state.activeView === "week") {
+    groupsToRender = [
+      { key: "today", id: "group-today", label: "Due Today", cls: "group-today" },
+      { key: "week", id: "group-week", label: "This Week", cls: "group-week" },
+    ];
+  } else if (state.activeView === "later") {
+    groupsToRender = [{ key: "later", id: "group-later", label: "Later", cls: "group-later" }];
+  } else if (state.activeView === "overdue") {
+    groupsToRender = [{ key: "overdue", id: "group-overdue", label: "Overdue", cls: "group-overdue" }];
+  } else if (state.activeView === "completed") {
+    groupsToRender = [{ key: "completed", id: "group-completed", label: "Completed", cls: "group-completed" }];
+  }
 
   const htmlParts = [];
-  let activeCount = 0;
+  let visibleCount = 0;
 
-  for (const g of activeGroups) {
+  for (const g of groupsToRender) {
     const list = buckets[g.key];
-    activeCount += list.length;
+    visibleCount += list.length;
     if (!list.length) continue;
     htmlParts.push(`
       <div class="timeline-group ${g.cls}" id="${g.id}">
         <div class="group-header">
-          <div class="group-title-wrap">
-            <span class="group-indicator"></span>
-            <h3 class="group-title">${g.label}</h3>
-            <span class="group-count">${list.length}</span>
-          </div>
+          <span class="group-indicator"></span>
+          <h3 class="group-title">${g.label}</h3>
+          <span class="group-count">${list.length}</span>
         </div>
         <div class="group-list">
-          ${list.map((item) => renderTaskCard(item, g.key)).join("")}
+          ${list.map((item) => renderTaskRow(item, g.key)).join("")}
         </div>
       </div>
     `);
   }
 
-  if (activeCount === 0 && buckets.completed.length === 0) {
+  if (visibleCount === 0) {
+    const emptyTitle =
+      state.activeView === "overdue"
+        ? "No overdue items"
+        : state.activeView === "completed"
+          ? "No completed tasks yet"
+          : "All caught up";
+    const emptyDesc =
+      state.activeView === "overdue"
+        ? "Nothing is past its deadline right now."
+        : state.activeView === "completed"
+          ? "Completed Canvas submissions and checked-off tasks will appear here."
+          : "No assignments match your current filter. Click + above to add a task or sync Canvas.";
     htmlParts.push(`
       <div class="empty-state">
-        <h3>Nothing matches your current view</h3>
-        <p>Paste a homework task above, adjust your filters, or click <strong>Sync Canvas</strong> to pull upcoming assignments.</p>
-      </div>
-    `);
-  } else if (activeCount === 0) {
-    htmlParts.push(`
-      <div class="empty-state">
-        <h3>All caught up!</h3>
-        <p>You have no upcoming or overdue items in this view.</p>
-      </div>
-    `);
-  }
-
-  if (buckets.completed.length > 0) {
-    htmlParts.push(`
-      <div class="timeline-group group-completed" id="group-completed">
-        <button
-          type="button"
-          class="group-header collapsible-header"
-          id="toggleCompletedBtn"
-          aria-expanded="${state.completedExpanded ? "true" : "false"}"
-        >
-          <div class="group-title-wrap">
-            <span class="group-indicator"></span>
-            <h3 class="group-title">Completed</h3>
-            <span class="group-count">${buckets.completed.length}</span>
-          </div>
-          <svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 12 15 18 9"></polyline>
-          </svg>
-        </button>
-        <div class="group-list ${state.completedExpanded ? "" : "hidden"}" id="completedList">
-          ${buckets.completed.map((item) => renderTaskCard(item, "completed")).join("")}
-        </div>
+        <h3>${emptyTitle}</h3>
+        <p>${emptyDesc}</p>
       </div>
     `);
   }
@@ -841,9 +939,10 @@ async function submitEditModal(e) {
   if (!title) return;
   const dueAt = fromLocalDateTimeInput(el.editTaskDue.value);
   const courseId = el.editTaskCourse.value || null;
-  const courseName = courseId
-    ? el.editTaskCourse.options[el.editTaskCourse.selectedIndex]?.textContent || ""
-    : "";
+  const matchedCourse = courseId
+    ? state.courses.find((c) => String(c.id) === String(courseId))
+    : null;
+  const courseName = matchedCourse ? matchedCourse.name : "";
   const notes = el.editTaskNotes.value.trim();
 
   try {
@@ -962,10 +1061,10 @@ async function checkDueNotifications() {
     if (Number.isNaN(dueMs)) continue;
     const diff = dueMs - nowMs;
 
-    const label = item.course_name ? `${item.title} (${item.course_name})` : item.title;
+    const subject = formatCourseName(item.course_name);
+    const label = subject ? `${item.title} (${subject})` : item.title;
 
     if (diff <= 0) {
-      // Notify for newly overdue tasks (within last 24h) so older past-due syncs don't flood popups
       if (diff >= -ONE_DAY) {
         await triggerAlert({
           taskKey: item.task_key,
@@ -1065,9 +1164,9 @@ function renderNotifications() {
 
   if (!state.notifications.length) {
     el.notifList.innerHTML = `
-      <div class="empty-state" style="padding: 28px 16px;">
+      <div class="empty-state" style="padding: 24px 14px;">
         <h3>No notifications yet</h3>
-        <p>You'll get alerts when tasks are 24 hours away, 1 hour away, or newly overdue.</p>
+        <p>Alerts trigger at 24h, 1h, and newly overdue deadlines.</p>
       </div>
     `;
     return;
@@ -1207,27 +1306,29 @@ function renderDetailDrawer() {
 
   const isCanvas = item.source === "canvas";
   const bucket = classifyItem(item, new Date());
+  const cleanCourse = formatCourseName(item.course_name);
+  const weighting = extractWeighting(item);
 
-  // Header badges
-  const badges = [
-    isCanvas
-      ? `<span class="tag tag-canvas"><span class="dot dot-canvas"></span>Canvas</span>`
-      : `<span class="tag tag-custom"><span class="dot dot-custom"></span>Custom</span>`,
-  ];
-  if (item.course_name) {
+  const badges = [];
+  if (cleanCourse) {
     badges.push(
-      `<span class="tag tag-course"><span class="dot" style="background:${escapeHtml(item.course_color || "#2563eb")}"></span>${escapeHtml(item.course_name)}</span>`
+      `<span class="detail-course-chip"><span class="detail-course-dot" style="background:${escapeHtml(item.course_color || "#2563EB")}"></span>${escapeHtml(cleanCourse)}</span>`
     );
   }
+  if (!isCanvas) {
+    badges.push(`<span class="meta-pill meta-pill-custom">Custom</span>`);
+  }
+  if (weighting) {
+    badges.push(`<span class="meta-pill meta-pill-weight meta-pill-mono">${escapeHtml(weighting)} weighting</span>`);
+  }
   if (isCanvas && item.canvas_submitted) {
-    badges.push(`<span class="tag tag-submitted">Submitted on Canvas</span>`);
+    badges.push(`<span class="meta-pill meta-pill-submitted">Submitted</span>`);
   } else if (item.completed) {
-    badges.push(`<span class="tag tag-submitted">Completed</span>`);
+    badges.push(`<span class="meta-pill meta-pill-submitted">Completed</span>`);
   }
   el.detailBadges.innerHTML = badges.join("");
   el.detailTitle.textContent = item.title;
 
-  // Metadata grid
   const relativeClass = item.completed
     ? "urgent-done"
     : bucket === "overdue"
@@ -1247,15 +1348,15 @@ function renderDetailDrawer() {
     `
       <div class="detail-meta-box">
         <span class="detail-meta-label">Due Date</span>
-        <span class="detail-meta-value ${relativeClass}">${escapeHtml(relativeText)}</span>
+        <span class="detail-meta-value mono ${relativeClass}">${escapeHtml(relativeText)}</span>
         <span class="detail-meta-sub">${escapeHtml(formatExactDue(item.due_at))}</span>
       </div>
     `,
     `
       <div class="detail-meta-box">
         <span class="detail-meta-label">Points</span>
-        <span class="detail-meta-value">${escapeHtml(formatPointsValue(item.points_possible))}</span>
-        <span class="detail-meta-sub">${isCanvas ? (item.submission_state ? `Status: ${escapeHtml(item.submission_state.replaceAll("_", " "))}` : "Canvas assignment") : "Custom task"}</span>
+        <span class="detail-meta-value mono">${escapeHtml(formatPointsValue(item.points_possible))}</span>
+        <span class="detail-meta-sub">${isCanvas ? (item.submission_state ? `Status: ${escapeHtml(item.submission_state.replaceAll("_", " "))}` : "Canvas") : "Custom task"}</span>
       </div>
     `,
   ];
@@ -1274,26 +1375,25 @@ function renderDetailDrawer() {
     metaBoxes.push(`
       <div class="detail-meta-box">
         <span class="detail-meta-label">Locks At</span>
-        <span class="detail-meta-value">${escapeHtml(formatExactDue(item.lock_at))}</span>
+        <span class="detail-meta-value mono">${escapeHtml(formatExactDue(item.lock_at))}</span>
       </div>
     `);
   }
 
   el.detailMetaGrid.innerHTML = metaBoxes.join("");
 
-  // Quick actions inside drawer
   const quickBtns = [
     `
       <button
         type="button"
-        class="btn btn-sm ${item.completed ? "btn-secondary" : "btn-primary"}"
+        class="btn btn-sm ${item.completed ? "btn-subtle" : "btn-primary"}"
         data-detail-action="toggle-complete"
       >
         ${item.completed ? "✓ Completed (Undo)" : "Mark Complete"}
       </button>
     `,
     `
-      <button type="button" class="btn btn-sm btn-secondary" data-detail-action="toggle-mute">
+      <button type="button" class="btn btn-sm btn-subtle" data-detail-action="toggle-mute">
         ${item.muted ? "Unmute Alerts" : "Mute Alerts"}
       </button>
     `,
@@ -1306,7 +1406,6 @@ function renderDetailDrawer() {
   }
   el.detailQuickActions.innerHTML = quickBtns.join("");
 
-  // Description / Instructions
   el.detailInstructionsHeading.textContent = isCanvas ? "Instructions" : "Notes";
   const safeHtml = sanitizeFragmentHtml(item.description_html || "");
   if (safeHtml) {
@@ -1322,11 +1421,13 @@ function renderDetailDrawer() {
     el.detailDescription.innerHTML = `<p class="detail-empty-prose">No additional instructions provided.</p>`;
   }
 
-  // Rubric breakdown
   const rubric = Array.isArray(item.rubric) ? item.rubric : [];
   if (rubric.length > 0) {
     const totalPts = rubric.reduce((sum, c) => sum + (Number(c.points) || 0), 0);
-    el.detailRubricTotal.textContent = totalPts > 0 ? `${Number.isInteger(totalPts) ? totalPts : Number(totalPts.toFixed(1))} pts total` : `${rubric.length} criteria`;
+    el.detailRubricTotal.textContent =
+      totalPts > 0
+        ? `${Number.isInteger(totalPts) ? totalPts : Number(totalPts.toFixed(1))} pts total`
+        : `${rubric.length} criteria`;
     el.detailRubricList.innerHTML = rubric
       .map((c) => {
         const ratings = Array.isArray(c.ratings) ? c.ratings : [];
@@ -1356,7 +1457,6 @@ function renderDetailDrawer() {
     el.detailRubricList.innerHTML = "";
   }
 
-  // Footer with Open in Canvas ↗ primary CTA
   if (isCanvas && item.html_url) {
     el.detailCanvasLink.href = item.html_url;
     el.detailFooter.classList.remove("hidden");
@@ -1367,12 +1467,26 @@ function renderDetailDrawer() {
 
 function highlightTask(taskKey) {
   if (!taskKey || taskKey.startsWith("test:")) return;
-  const card = el.timeline.querySelector(`[data-task-key="${CSS.escape(taskKey)}"]`);
-  if (!card) return;
   closeDrawer();
-  card.scrollIntoView({ behavior: "smooth", block: "center" });
-  card.classList.add("is-highlighted");
-  setTimeout(() => card.classList.remove("is-highlighted"), 2200);
+  let row = el.timeline.querySelector(`[data-task-key="${CSS.escape(taskKey)}"]`);
+  if (!row && state.activeView !== "upcoming") {
+    setActiveView("upcoming");
+    row = el.timeline.querySelector(`[data-task-key="${CSS.escape(taskKey)}"]`);
+  }
+  if (!row) return;
+  row.scrollIntoView({ behavior: "smooth", block: "center" });
+  row.classList.add("is-highlighted");
+  setTimeout(() => row.classList.remove("is-highlighted"), 2000);
+}
+
+function setActiveView(view) {
+  state.activeView = view;
+  document.querySelectorAll(".view-tab[data-view]").forEach((btn) => {
+    const active = btn.dataset.view === view;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  renderDashboard();
 }
 
 // ---------------- Event Listeners ----------------
@@ -1429,57 +1543,19 @@ function bindEvents() {
     highlightTask(taskKey);
   });
 
-  // Quick-paste events
-  el.quickPasteInput.addEventListener("input", updateQuickPastePreview);
-  el.quickPasteInput.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && state.parsedDrafts.length) {
-      e.preventDefault();
-      saveParsedDrafts();
-    }
-  });
-  el.clearPasteBtn.addEventListener("click", () => {
-    el.quickPasteInput.value = "";
-    updateQuickPastePreview();
-    el.quickPasteInput.focus();
-  });
-  el.saveParsedBtn.addEventListener("click", saveParsedDrafts);
-  el.parsedList.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-remove-idx]");
-    if (!btn) return;
-    const idx = Number(btn.dataset.removeIdx);
-    state.parsedDrafts.splice(idx, 1);
-    renderParsedDrafts();
+  // View tabs
+  document.querySelectorAll(".view-tab[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveView(btn.dataset.view));
   });
 
-  // Stat jump buttons
-  document.querySelectorAll(".stat-card[data-jump]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.jump;
-      if (id === "group-completed" && !state.completedExpanded) {
-        state.completedExpanded = true;
-        renderDashboard();
-      }
-      const target = document.getElementById(id);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  });
-
-  // Filters
-  document.querySelectorAll(".seg-btn[data-source]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".seg-btn[data-source]").forEach((b) => {
-        b.classList.remove("active");
-        b.setAttribute("aria-selected", "false");
-      });
-      btn.classList.add("active");
-      btn.setAttribute("aria-selected", "true");
-      state.filters.source = btn.dataset.source;
-      renderDashboard();
-    });
-  });
-
+  // Toolbar filters
   el.courseFilter.addEventListener("change", () => {
     state.filters.course = el.courseFilter.value;
+    renderDashboard();
+  });
+
+  el.sourceFilter.addEventListener("change", () => {
+    state.filters.source = el.sourceFilter.value;
     renderDashboard();
   });
 
@@ -1493,15 +1569,30 @@ function bindEvents() {
     renderDashboard();
   });
 
+  // Expandable Quick-Add Bar
+  el.quickAddTrigger.addEventListener("click", expandQuickAdd);
+  el.quickPasteInput.addEventListener("input", updateQuickPastePreview);
+  el.quickPasteInput.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && state.parsedDrafts.length) {
+      e.preventDefault();
+      saveParsedDrafts();
+    } else if (e.key === "Escape" && !el.quickPasteInput.value.trim()) {
+      e.preventDefault();
+      collapseQuickAdd({ clear: true });
+    }
+  });
+  el.clearPasteBtn.addEventListener("click", () => collapseQuickAdd({ clear: true }));
+  el.saveParsedBtn.addEventListener("click", saveParsedDrafts);
+  el.parsedList.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-remove-idx]");
+    if (!btn) return;
+    const idx = Number(btn.dataset.removeIdx);
+    state.parsedDrafts.splice(idx, 1);
+    renderParsedDrafts();
+  });
+
   // Timeline delegated actions
   el.timeline.addEventListener("click", (e) => {
-    const collapseBtn = e.target.closest("#toggleCompletedBtn");
-    if (collapseBtn) {
-      state.completedExpanded = !state.completedExpanded;
-      renderDashboard();
-      return;
-    }
-
     const actionBtn = e.target.closest("[data-action]");
     if (actionBtn) {
       const action = actionBtn.dataset.action;
@@ -1520,23 +1611,22 @@ function bindEvents() {
       return;
     }
 
-    // Allow direct external link icon clicks without opening the drawer
     if (e.target.closest("a[href]")) {
       return;
     }
 
-    const card = e.target.closest(".task-card[data-task-key]");
-    if (card) {
-      openDetailDrawer(card.dataset.taskKey);
+    const row = e.target.closest(".task-row[data-task-key]");
+    if (row) {
+      openDetailDrawer(row.dataset.taskKey);
     }
   });
 
   el.timeline.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
-    const card = e.target.closest(".task-card[data-task-key]");
-    if (!card || e.target !== card) return;
+    const row = e.target.closest(".task-row[data-task-key]");
+    if (!row || e.target !== row) return;
     e.preventDefault();
-    openDetailDrawer(card.dataset.taskKey);
+    openDetailDrawer(row.dataset.taskKey);
   });
 
   // Detail drawer controls & mobile swipe-to-dismiss
@@ -1606,7 +1696,7 @@ function bindEvents() {
   });
   el.editTaskForm.addEventListener("submit", submitEditModal);
 
-  // Escape key closes drawer or modal
+  // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeDetailDrawer();
@@ -1677,13 +1767,9 @@ async function enterDashboard() {
   updatePermissionUI();
   requestNotificationPermission();
 
-  // 1. Load cached SQLite dashboard immediately for instant startup
   await loadDashboard();
-
-  // 2. Sync live Canvas assignments in the background on load
   syncCanvas({ silent: true });
 
-  // 3. Periodic background checks (start once)
   if (!state.timersStarted) {
     state.timersStarted = true;
     setInterval(() => {
