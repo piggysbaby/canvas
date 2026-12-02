@@ -19,6 +19,8 @@ const state = {
   canvasBaseUrl: "",
   discordConfigured: false,
   sendingDigest: false,
+  hide2026Subjects: true,
+  hidden2026Count: 0,
   activeView: "upcoming", // upcoming | week | later | overdue | completed
   filters: {
     source: "all",
@@ -56,8 +58,14 @@ const el = {
   tabCountOverdue: document.getElementById("tabCountOverdue"),
   tabCountCompleted: document.getElementById("tabCountCompleted"),
 
-  courseFilter: document.getElementById("courseFilter"),
-  sourceFilter: document.getElementById("sourceFilter"),
+  courseDropdown: document.getElementById("courseDropdown"),
+  courseFilterBtn: document.getElementById("courseFilterBtn"),
+  courseFilterLabel: document.getElementById("courseFilterLabel"),
+  courseFilterMenu: document.getElementById("courseFilterMenu"),
+  sourceDropdown: document.getElementById("sourceDropdown"),
+  sourceFilterBtn: document.getElementById("sourceFilterBtn"),
+  sourceFilterLabel: document.getElementById("sourceFilterLabel"),
+  sourceFilterMenu: document.getElementById("sourceFilterMenu"),
   searchInput: document.getElementById("searchInput"),
   showUndatedToggle: document.getElementById("showUndatedToggle"),
 
@@ -87,6 +95,8 @@ const el = {
   notifList: document.getElementById("notifList"),
   discordDigestStatus: document.getElementById("discordDigestStatus"),
   sendDiscordDigestBtn: document.getElementById("sendDiscordDigestBtn"),
+  hide2026Toggle: document.getElementById("hide2026Toggle"),
+  hide2026Status: document.getElementById("hide2026Status"),
 
   detailBackdrop: document.getElementById("detailBackdrop"),
   detailDrawer: document.getElementById("detailDrawer"),
@@ -316,10 +326,17 @@ function applyDashboardData(data) {
   if (typeof data.discord_configured === "boolean") {
     state.discordConfigured = data.discord_configured;
   }
+  if (typeof data.hide_2026_subjects === "boolean") {
+    state.hide2026Subjects = data.hide_2026_subjects;
+  }
+  if (typeof data.hidden_2026_count === "number") {
+    state.hidden2026Count = data.hidden_2026_count;
+  }
 
   populateCourseDropdowns();
   renderSyncStatus();
   renderDiscordStatus();
+  renderSubjectFilterSetting();
   renderDashboard();
   renderRecentlyGraded();
   renderNotifications();
@@ -393,24 +410,94 @@ function renderSyncStatus() {
   }
 }
 
-// ---------------- Course Options ----------------
+// ---------------- Course & Source Custom Dropdowns ----------------
+
+const SOURCE_OPTIONS = [
+  { value: "all", label: "All sources" },
+  { value: "canvas", label: "Canvas only" },
+  { value: "custom", label: "Custom only" },
+];
+
+const CHECK_ICON_SVG = `<svg class="filter-dropdown-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+
+function closeFilterDropdowns() {
+  if (el.courseFilterMenu) el.courseFilterMenu.classList.add("hidden");
+  if (el.courseFilterBtn) el.courseFilterBtn.setAttribute("aria-expanded", "false");
+  if (el.sourceFilterMenu) el.sourceFilterMenu.classList.add("hidden");
+  if (el.sourceFilterBtn) el.sourceFilterBtn.setAttribute("aria-expanded", "false");
+}
+
+function toggleFilterDropdown(which) {
+  const isCourse = which === "course";
+  const btn = isCourse ? el.courseFilterBtn : el.sourceFilterBtn;
+  const menu = isCourse ? el.courseFilterMenu : el.sourceFilterMenu;
+  if (!btn || !menu) return;
+  const willOpen = menu.classList.contains("hidden");
+  closeFilterDropdowns();
+  if (willOpen) {
+    menu.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+  }
+}
+
+function renderSourceDropdown() {
+  if (!el.sourceFilterMenu || !el.sourceFilterLabel || !el.sourceFilterBtn) return;
+  const current = state.filters.source || "all";
+  const activeOpt = SOURCE_OPTIONS.find((o) => o.value === current) || SOURCE_OPTIONS[0];
+  el.sourceFilterLabel.textContent = activeOpt.label;
+  el.sourceFilterBtn.classList.toggle("is-filtered", current !== "all");
+
+  el.sourceFilterMenu.innerHTML = SOURCE_OPTIONS.map((opt) => {
+    const sel = opt.value === current;
+    return `
+      <button type="button" class="filter-dropdown-item ${sel ? "selected" : ""}" role="option" aria-selected="${sel ? "true" : "false"}" data-source-value="${escapeHtml(opt.value)}">
+        <span class="filter-dropdown-item-main">${escapeHtml(opt.label)}</span>
+        ${CHECK_ICON_SVG}
+      </button>
+    `;
+  }).join("");
+}
 
 function populateCourseDropdowns() {
   const labels = buildDisambiguatedCourseLabels(state.courses);
-  const prevFilter = el.courseFilter.value || "all";
-  const options = ['<option value="all">All subjects</option>'];
-  for (const c of state.courses) {
-    const label = labels.get(String(c.id)) || formatCourseName(c.name);
-    options.push(`<option value="${escapeHtml(c.id)}">${escapeHtml(label)}</option>`);
-  }
-  options.push('<option value="__none__">General / No subject</option>');
-  el.courseFilter.innerHTML = options.join("");
-  if ([...el.courseFilter.options].some((o) => o.value === prevFilter)) {
-    el.courseFilter.value = prevFilter;
-  } else {
-    el.courseFilter.value = "all";
+  const items = [
+    { value: "all", label: "All subjects", color: "" },
+    ...state.courses.map((c) => ({
+      value: String(c.id),
+      label: labels.get(String(c.id)) || formatCourseName(c.name),
+      color: c.color || "#2563EB",
+    })),
+    { value: "__none__", label: "General / No subject", color: "" },
+  ];
+
+  if (!items.some((i) => i.value === String(state.filters.course))) {
     state.filters.course = "all";
   }
+
+  const active = items.find((i) => i.value === String(state.filters.course)) || items[0];
+  if (el.courseFilterLabel && el.courseFilterBtn) {
+    el.courseFilterLabel.textContent = active.label;
+    el.courseFilterBtn.classList.toggle("is-filtered", active.value !== "all");
+  }
+
+  if (el.courseFilterMenu) {
+    el.courseFilterMenu.innerHTML = items
+      .map((opt) => {
+        const sel = opt.value === String(state.filters.course);
+        const dot = opt.color
+          ? `<span class="filter-dropdown-dot" style="background:${escapeHtml(opt.color)}"></span>`
+          : "";
+        return `
+          <button type="button" class="filter-dropdown-item ${sel ? "selected" : ""}" role="option" aria-selected="${sel ? "true" : "false"}" data-course-value="${escapeHtml(opt.value)}">
+            <span class="filter-dropdown-item-main">${dot}${escapeHtml(opt.label)}</span>
+            ${CHECK_ICON_SVG}
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  renderSourceDropdown();
 
   const modalOptions = ['<option value="">No subject</option>'];
   for (const c of state.courses) {
@@ -1315,6 +1402,49 @@ function renderDiscordStatus() {
     : "Webhook ready · Click below to test in Discord";
 }
 
+function renderSubjectFilterSetting() {
+  if (el.hide2026Toggle) {
+    el.hide2026Toggle.checked = Boolean(state.hide2026Subjects);
+  }
+  if (el.hide2026Status) {
+    const n = state.hidden2026Count || 0;
+    if (state.hide2026Subjects) {
+      el.hide2026Status.textContent =
+        n > 0
+          ? `Showing 2027 subjects only (${n} hidden)`
+          : "Showing 2027 subjects only";
+    } else {
+      el.hide2026Status.textContent =
+        n > 0
+          ? `Showing all subjects (including ${n} from 2026)`
+          : "Showing all active subjects";
+    }
+  }
+}
+
+async function toggleHide2026Subjects(enabled) {
+  if (el.hide2026Toggle) el.hide2026Toggle.disabled = true;
+  try {
+    const res = await apiFetch("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ hide_2026_subjects: Boolean(enabled) }),
+    });
+    if (res.dashboard) {
+      applyDashboardData(res.dashboard);
+    }
+    showToast(
+      enabled ? "2026 subjects hidden" : "2026 subjects shown",
+      enabled ? "Only active 2027 subjects are displayed." : "All 2026 and 2027 subjects are now displayed.",
+      "success"
+    );
+  } catch (err) {
+    showToast("Could not update filter", err.message, "overdue");
+    renderSubjectFilterSetting();
+  } finally {
+    if (el.hide2026Toggle) el.hide2026Toggle.disabled = false;
+  }
+}
+
 async function sendTestDiscordDigest() {
   if (state.sendingDigest || !el.sendDiscordDigestBtn) return;
   state.sendingDigest = true;
@@ -1693,6 +1823,11 @@ function bindEvents() {
   if (el.sendDiscordDigestBtn) {
     el.sendDiscordDigestBtn.addEventListener("click", sendTestDiscordDigest);
   }
+  if (el.hide2026Toggle) {
+    el.hide2026Toggle.addEventListener("change", () => {
+      toggleHide2026Subjects(el.hide2026Toggle.checked);
+    });
+  }
   el.notifBellBtn.addEventListener("click", openDrawer);
   el.closeDrawerBtn.addEventListener("click", closeDrawer);
   el.drawerBackdrop.addEventListener("click", closeDrawer);
@@ -1740,16 +1875,44 @@ function bindEvents() {
     btn.addEventListener("click", () => setActiveView(btn.dataset.view));
   });
 
-  // Toolbar filters
-  el.courseFilter.addEventListener("change", () => {
-    state.filters.course = el.courseFilter.value;
-    renderDashboard();
-    renderRecentlyGraded();
-  });
-
-  el.sourceFilter.addEventListener("change", () => {
-    state.filters.source = el.sourceFilter.value;
-    renderDashboard();
+  // Toolbar filters (custom dropdowns)
+  if (el.courseFilterBtn) {
+    el.courseFilterBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFilterDropdown("course");
+    });
+  }
+  if (el.sourceFilterBtn) {
+    el.sourceFilterBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleFilterDropdown("source");
+    });
+  }
+  if (el.courseFilterMenu) {
+    el.courseFilterMenu.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-course-value]");
+      if (!btn) return;
+      state.filters.course = btn.dataset.courseValue;
+      closeFilterDropdowns();
+      populateCourseDropdowns();
+      renderDashboard();
+      renderRecentlyGraded();
+    });
+  }
+  if (el.sourceFilterMenu) {
+    el.sourceFilterMenu.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-source-value]");
+      if (!btn) return;
+      state.filters.source = btn.dataset.sourceValue;
+      closeFilterDropdowns();
+      renderSourceDropdown();
+      renderDashboard();
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".filter-dropdown")) {
+      closeFilterDropdowns();
+    }
   });
 
   el.searchInput.addEventListener("input", () => {
@@ -1916,6 +2079,7 @@ function bindEvents() {
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeFilterDropdowns();
       closeDetailDrawer();
       closeDrawer();
       closeEditModal();

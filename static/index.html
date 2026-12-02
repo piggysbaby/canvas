@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-ct3d-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
-  <link rel="stylesheet" href="/styles.css?v=linear3" />
+  <link rel="stylesheet" href="/styles.css?v=linear5" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -129,15 +129,25 @@
         </nav>
 
         <div class="toolbar-filters">
-          <select id="courseFilter" class="select-input" aria-label="Filter by course">
-            <option value="all">All subjects</option>
-          </select>
+          <div class="filter-dropdown" id="courseDropdown">
+            <button type="button" class="filter-dropdown-btn" id="courseFilterBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter by subject">
+              <span class="filter-dropdown-label" id="courseFilterLabel">All subjects</span>
+              <svg class="filter-dropdown-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div class="filter-dropdown-menu hidden" id="courseFilterMenu" role="listbox" aria-label="Subjects"></div>
+          </div>
 
-          <select id="sourceFilter" class="select-input source-select" aria-label="Filter by source">
-            <option value="all">All sources</option>
-            <option value="canvas">Canvas only</option>
-            <option value="custom">Custom only</option>
-          </select>
+          <div class="filter-dropdown" id="sourceDropdown">
+            <button type="button" class="filter-dropdown-btn" id="sourceFilterBtn" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter by source">
+              <span class="filter-dropdown-label" id="sourceFilterLabel">All sources</span>
+              <svg class="filter-dropdown-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div class="filter-dropdown-menu hidden" id="sourceFilterMenu" role="listbox" aria-label="Sources"></div>
+          </div>
 
           <div class="search-wrap">
             <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -257,6 +267,17 @@
       <button type="button" class="btn btn-discord btn-sm" id="sendDiscordDigestBtn">
         Send Test Discord Digest
       </button>
+    </div>
+
+    <div class="subject-filter-panel" id="subjectFilterPanel">
+      <div class="subject-filter-text">
+        <span class="subject-filter-title">Hide 2026 subjects</span>
+        <span class="subject-filter-status" id="hide2026Status">Showing 2027 subjects only</span>
+      </div>
+      <label class="switch" title="Hide older 2026 courses and keep only 2027 subjects">
+        <input type="checkbox" id="hide2026Toggle" checked />
+        <span class="switch-track"></span>
+      </label>
     </div>
 
     <div class="drawer-body" id="notifList"></div>

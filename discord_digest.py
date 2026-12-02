@@ -259,7 +259,8 @@ def build_discord_digest_payload(
 
     payload = {
         "username": "Canvas Tracker",
-        "content": f"{header_prefix}{date_header} ({summary_text})",
+        "content": f"@everyone {header_prefix}{date_header} ({summary_text})",
+        "allowed_mentions": {"parse": ["everyone"]},
         "embeds": embeds,
     }
 
@@ -391,31 +392,45 @@ def build_mark_released_embed(item: dict[str, Any]) -> dict[str, Any]:
     return embed
 
 
-def send_realtime_update_alerts(
-    webhook_url: str,
+def build_realtime_alert_payloads(
     new_assignments: list[dict[str, Any]],
     new_grades: list[dict[str, Any]],
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     embeds: list[dict[str, Any]] = []
     for item in new_grades:
         embeds.append(build_mark_released_embed(item))
     for item in new_assignments:
         embeds.append(build_new_assignment_embed(item))
 
-    if not embeds:
-        return {"ok": True, "alerts_sent": 0, "batches": 0}
-
-    batches = 0
+    payloads: list[dict[str, Any]] = []
     for idx in range(0, len(embeds), 10):
         chunk = embeds[idx : idx + 10]
-        payload = {
-            "username": "Canvas Tracker",
-            "embeds": chunk,
-        }
-        post_to_discord_webhook(webhook_url, payload)
-        batches += 1
+        payloads.append(
+            {
+                "username": "Canvas Tracker",
+                "content": "@everyone",
+                "allowed_mentions": {"parse": ["everyone"]},
+                "embeds": chunk,
+            }
+        )
+    return payloads
 
-    return {"ok": True, "alerts_sent": len(embeds), "batches": batches}
+
+def send_realtime_update_alerts(
+    webhook_url: str,
+    new_assignments: list[dict[str, Any]],
+    new_grades: list[dict[str, Any]],
+) -> dict[str, Any]:
+    payloads = build_realtime_alert_payloads(new_assignments, new_grades)
+    if not payloads:
+        return {"ok": True, "alerts_sent": 0, "batches": 0}
+
+    total_embeds = 0
+    for payload in payloads:
+        post_to_discord_webhook(webhook_url, payload)
+        total_embeds += len(payload["embeds"])
+
+    return {"ok": True, "alerts_sent": total_embeds, "batches": len(payloads)}
 
 
 def post_to_discord_webhook(webhook_url: str, payload: dict[str, Any], timeout: int = 15) -> dict[str, Any]:

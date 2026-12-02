@@ -40,6 +40,15 @@ def perform_canvas_sync(dry_run_alerts: bool = False) -> dict[str, Any]:
             new_assignments = diff["new_assignments"]
             new_grades = diff["new_grades"]
             baseline_init = diff["baseline_initialized"]
+
+            if db.get_hide_2026_subjects():
+                new_assignments = [
+                    a for a in new_assignments if not db.is_2026_course(a.get("course_name"))
+                ]
+                new_grades = [
+                    g for g in new_grades if not db.is_2026_course(g.get("course_name"))
+                ]
+
             alerts_sent = 0
             alert_error = ""
 
@@ -743,6 +752,17 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             notif_id = body.get("id")
             db.mark_notifications_read(notif_id=int(notif_id) if notif_id is not None else None, mark_all=mark_all)
             self._send_json({"ok": True})
+            return
+
+        if path == "/api/settings":
+            if "hide_2026_subjects" in body:
+                db.set_hide_2026_subjects(_truthy_param(body.get("hide_2026_subjects")))
+            base_url, _ = canvas_client.get_canvas_config()
+            webhook_url, _ = discord_digest.get_discord_config()
+            dashboard = db.get_dashboard_data()
+            dashboard["canvas_base_url"] = base_url
+            dashboard["discord_configured"] = bool(webhook_url)
+            self._send_json({"ok": True, "dashboard": dashboard})
             return
 
         self._send_json({"error": "Not found"}, status=404)

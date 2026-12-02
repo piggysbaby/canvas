@@ -1,11 +1,39 @@
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import canvas_client
+
+YEAR_2026_NAME_RE = re.compile(r"\b2026\b")
+YEAR_2027_NAME_RE = re.compile(r"\b2027\b")
+CODE_26_RE = re.compile(r"(?:^|\s|[-_])26$")
+
+
+def is_2026_course(name: Optional[str], course_code: Optional[str] = "") -> bool:
+    n = str(name or "")
+    c = str(course_code or "")
+    if YEAR_2027_NAME_RE.search(n):
+        return False
+    if YEAR_2026_NAME_RE.search(n):
+        return True
+    if CODE_26_RE.search(c.strip()):
+        return True
+    return False
+
+
+def get_hide_2026_subjects() -> bool:
+    val = get_meta_map().get("hide_2026_subjects")
+    if val is None or val == "":
+        return True  # Default ON: show only active 2027 subjects
+    return str(val).strip().lower() not in ("0", "false", "no", "off")
+
+
+def set_hide_2026_subjects(enabled: bool) -> None:
+    set_meta("hide_2026_subjects", "1" if enabled else "0")
 
 DB_PATH = Path(os.environ.get("DB_PATH") or (Path(__file__).resolve().parent / "canvas_tracker.db"))
 
@@ -396,11 +424,14 @@ def reconcile_seen_assignments(
     }
 
 
-def get_recently_graded(limit: int = 4) -> list[dict[str, Any]]:
+def get_recently_graded(limit: int = 4, hide_2026: Optional[bool] = None) -> list[dict[str, Any]]:
+    if hide_2026 is None:
+        hide_2026 = get_hide_2026_subjects()
     with get_conn() as conn:
-        color_by_course = {
-            r["id"]: r["color"]
-            for r in conn.execute("SELECT id, color FROM courses").fetchall()
+        course_rows = conn.execute("SELECT id, name, course_code, color FROM courses").fetchall()
+        color_by_course = {r["id"]: r["color"] for r in course_rows}
+        hidden_course_ids = {
+            r["id"] for r in course_rows if hide_2026 and is_2026_course(r["name"], r["course_code"])
         }
         rows = conn.execute(
             """
@@ -420,6 +451,8 @@ def get_recently_graded(limit: int = 4) -> list[dict[str, Any]]:
     for r in rows:
         cid = r["course_id"]
         cname = r["course_name"] or ""
+        if hide_2026 and ((cid and cid in hidden_course_ids) or is_2026_course(cname)):
+            continue
         gtype = (r["grading_type"] or "").strip().lower()
         grade_str = (r["grade"] or "").strip()
         grade_low = grade_str.lower()
@@ -503,9 +536,20 @@ def get_dashboard_data() -> dict[str, Any]:
             for r in conn.execute("SELECT key, value FROM app_meta").fetchall()
         }
 
+    raw_hide_2026 = meta.get("hide_2026_subjects")
+    hide_2026 = True if (raw_hide_2026 is None or raw_hide_2026 == "") else str(raw_hide_2026).strip().lower() not in ("0", "false", "no", "off")
+    hidden_2026_ids = {
+        c["id"] for c in courses if is_2026_course(c["name"], c.get("course_code", ""))
+    }
+    hidden_2026_count = len(hidden_2026_ids)
+    visible_courses = [c for c in courses if not (hide_2026 and c["id"] in hidden_2026_ids)]
+
     items: list[dict[str, Any]] = []
     for r in canvas_rows:
         cid = r["course_id"]
+        cname = r["course_name"] or (name_by_course.get(cid, "") if cid else "")
+        if hide_2026 and ((cid and cid in hidden_2026_ids) or is_2026_course(cname)):
+            continue
         local_override = r["local_completed"]
         completed = bool(r["canvas_submitted"]) if local_override is None else bool(local_override)
         try:
@@ -579,15 +623,17 @@ def get_dashboard_data() -> dict[str, Any]:
     notifications = [dict(r) for r in notif_rows]
     fired_alerts = [f"{r['task_key']}|{r['alert_type']}" for r in fired_rows]
     unread_count = sum(1 for n in notifications if not n["read_at"])
-    recently_graded = get_recently_graded(limit=4)
+    recently_graded = get_recently_graded(limit=4, hide_2026=hide_2026)
 
     return {
-        "courses": courses,
+        "courses": visible_courses,
         "items": items,
         "recently_graded": recently_graded,
         "notifications": notifications,
         "unread_count": unread_count,
         "fired_alerts": fired_alerts,
+        "hide_2026_subjects": hide_2026,
+        "hidden_2026_count": hidden_2026_count,
         "meta": meta,
     }
 
