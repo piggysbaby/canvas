@@ -1,14 +1,15 @@
-const CACHE_NAME = "canvas-tracker-shell-v7";
+const CACHE_NAME = "canvas-tracker-shell-v8";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
-  "/styles.css?v=ct3d",
+  "/styles.css?v=ct3d2",
   "/app.js",
   "/parser.js",
-  "/manifest.json?v=ct3d",
-  "/icon.svg?v=ct3d",
-  "/icon-192.png?v=ct3d",
-  "/apple-touch-icon.png?v=ct3d",
+  "/manifest.json?v=ct3d2",
+  "/icon-ct3d.svg",
+  "/icon-ct3d-192.png",
+  "/icon-ct3d-512.png",
+  "/apple-touch-icon-ct3d.png",
 ];
 
 self.addEventListener("install", (event) => {
@@ -44,7 +45,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: "no-cache" })
       .then((resp) => {
         if (resp.ok && url.origin === self.location.origin) {
           const clone = resp.clone();
