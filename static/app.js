@@ -10,6 +10,8 @@ const NOTIF_CHECK_INTERVAL_MS = 30 * 1000;
 const state = {
   courses: [],
   items: [],
+  recentlyGraded: [],
+  recentlyGradedExpanded: true,
   notifications: [],
   unreadCount: 0,
   firedAlerts: new Set(),
@@ -69,6 +71,10 @@ const el = {
   saveParsedBtn: document.getElementById("saveParsedBtn"),
 
   timeline: document.getElementById("timeline"),
+  recentlyGradedSection: document.getElementById("recentlyGradedSection"),
+  recentlyGradedToggle: document.getElementById("recentlyGradedToggle"),
+  recentlyGradedCount: document.getElementById("recentlyGradedCount"),
+  recentlyGradedList: document.getElementById("recentlyGradedList"),
 
   drawerBackdrop: document.getElementById("drawerBackdrop"),
   notifDrawer: document.getElementById("notifDrawer"),
@@ -294,6 +300,7 @@ function toggleTheme() {
 function applyDashboardData(data) {
   state.courses = data.courses || [];
   state.items = data.items || [];
+  state.recentlyGraded = data.recently_graded || [];
   state.notifications = data.notifications || [];
   state.unreadCount = data.unread_count || 0;
   state.firedAlerts = new Set(data.fired_alerts || []);
@@ -307,6 +314,7 @@ function applyDashboardData(data) {
   renderSyncStatus();
   renderDiscordStatus();
   renderDashboard();
+  renderRecentlyGraded();
   renderNotifications();
   if (state.activeDetailKey) {
     renderDetailDrawer();
@@ -336,7 +344,12 @@ async function syncCanvas({ silent = false } = {}) {
     el.syncErrorBanner.classList.add("hidden");
     if (!silent) {
       const c = res.sync.counts || { courses: 0, items: 0 };
-      showToast("Canvas Synced", `${c.courses} subjects · ${c.items} items`, "success");
+      const upd = res.sync.updates || {};
+      const extra = [];
+      if (upd.new_assignments > 0) extra.push(`${upd.new_assignments} new`);
+      if (upd.new_grades > 0) extra.push(`${upd.new_grades} graded`);
+      const suffix = extra.length ? ` (${extra.join(", ")})` : "";
+      showToast("Canvas Synced", `${c.courses} subjects · ${c.items} items${suffix}`, "success");
     }
     checkDueNotifications();
   } catch (err) {
@@ -854,6 +867,136 @@ function renderDashboard() {
   }
 
   el.timeline.innerHTML = htmlParts.join("");
+}
+
+function formatGradedAgo(isoStr) {
+  if (!isoStr) return "Graded";
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoStr).getTime()) / 1000));
+  if (diffSec < 60) return "Graded just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `Graded ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Graded ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 14) return `Graded ${days}d ago`;
+  const weeks = Math.floor(days / 7);
+  return `Graded ${weeks}w ago`;
+}
+
+function formatGradedScore(item) {
+  const score = item.score;
+  const pts = item.points_possible;
+  const grade = (item.grade || "").trim();
+
+  let label = "Graded";
+  let pct = null;
+
+  if (score != null && !Number.isNaN(Number(score)) && pts != null && Number(pts) > 0) {
+    const sVal = Number(score);
+    const pVal = Number(pts);
+    pct = Math.round((sVal / pVal) * 100);
+    const sStr = Number.isInteger(sVal) ? String(sVal) : String(Number(sVal.toFixed(1)));
+    const pStr = Number.isInteger(pVal) ? String(pVal) : String(Number(pVal.toFixed(1)));
+    if (grade.endsWith("%") || pVal === 100) {
+      label = `${pct}%`;
+    } else {
+      label = `${sStr} / ${pStr}`;
+    }
+  } else if (grade && Number.isNaN(Number(grade))) {
+    label = grade.charAt(0).toUpperCase() + grade.slice(1);
+    const low = grade.toLowerCase();
+    if (low === "complete" || low === "pass" || low.startsWith("a")) {
+      pct = 100;
+    } else if (low === "incomplete" || low === "fail") {
+      pct = 0;
+    }
+  } else if (score != null && !Number.isNaN(Number(score)) && Number(score) > 0) {
+    const sVal = Number(score);
+    const sStr = Number.isInteger(sVal) ? String(sVal) : String(Number(sVal.toFixed(1)));
+    label = `${sStr} pts`;
+  } else if (grade) {
+    label = grade;
+  }
+
+  let tone = "";
+  if (pct != null) {
+    tone = pct >= 80 ? "score-high" : pct >= 60 ? "score-mid" : "score-low";
+  }
+
+  const tooltip = pct != null ? `${label} (${pct}%)` : label;
+  return { label, tone, tooltip };
+}
+
+function renderRecentlyGraded() {
+  if (!el.recentlyGradedSection || !el.recentlyGradedList) return;
+
+  const selectedCourse = state.filters.course;
+  const query = state.filters.search.trim().toLowerCase();
+
+  let list = state.recentlyGraded || [];
+  if (selectedCourse && selectedCourse !== "all" && selectedCourse !== "__none__") {
+    list = list.filter((g) => String(g.course_id || "") === String(selectedCourse));
+  }
+  if (query) {
+    list = list.filter((g) => {
+      const hay = `${g.title} ${g.course_name} ${g.short_course_name} ${g.submission_comment}`.toLowerCase();
+      return hay.includes(query);
+    });
+  }
+
+  if (!list.length) {
+    el.recentlyGradedSection.classList.add("hidden");
+    el.recentlyGradedList.innerHTML = "";
+    return;
+  }
+
+  el.recentlyGradedSection.classList.remove("hidden");
+  el.recentlyGradedCount.textContent = String(list.length);
+  el.recentlyGradedToggle.setAttribute("aria-expanded", state.recentlyGradedExpanded ? "true" : "false");
+  el.recentlyGradedList.classList.toggle("hidden", !state.recentlyGradedExpanded);
+
+  el.recentlyGradedList.innerHTML = list
+    .map((item) => {
+      const subject = item.short_course_name || formatCourseName(item.course_name);
+      const color = item.course_color || "#2563EB";
+      const { label, tone, tooltip } = formatGradedScore(item);
+      const comment = (item.submission_comment || "").trim();
+      const href = item.html_url || "#";
+
+      return `
+        <a
+          class="task-row graded-row"
+          style="--subject-color:${escapeHtml(color)}"
+          href="${escapeHtml(href)}"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Open ${escapeHtml(item.title)} in Canvas"
+        >
+          <div class="task-left">
+            <div class="task-body">
+              <div class="task-title-row">
+                <span class="task-title">${escapeHtml(item.title)}</span>
+              </div>
+              <div class="task-meta">
+                ${subject ? `<span class="subject-label">${escapeHtml(subject)}</span>` : ""}
+              </div>
+              ${comment ? `<p class="graded-comment">“${escapeHtml(comment)}”</p>` : ""}
+            </div>
+          </div>
+
+          <div class="graded-right">
+            <span class="graded-time">${escapeHtml(formatGradedAgo(item.graded_at))}</span>
+            <span class="score-pill ${tone}" title="${escapeHtml(tooltip)}">${escapeHtml(label)}</span>
+            <svg class="graded-ext-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
+            </svg>
+          </div>
+        </a>
+      `;
+    })
+    .join("");
 }
 
 // ---------------- Task Mutations ----------------
@@ -1541,6 +1684,7 @@ function bindEvents() {
   el.courseFilter.addEventListener("change", () => {
     state.filters.course = el.courseFilter.value;
     renderDashboard();
+    renderRecentlyGraded();
   });
 
   el.sourceFilter.addEventListener("change", () => {
@@ -1551,7 +1695,15 @@ function bindEvents() {
   el.searchInput.addEventListener("input", () => {
     state.filters.search = el.searchInput.value;
     renderDashboard();
+    renderRecentlyGraded();
   });
+
+  if (el.recentlyGradedToggle) {
+    el.recentlyGradedToggle.addEventListener("click", () => {
+      state.recentlyGradedExpanded = !state.recentlyGradedExpanded;
+      renderRecentlyGraded();
+    });
+  }
 
   el.showUndatedToggle.addEventListener("change", () => {
     state.filters.showUndated = el.showUndatedToggle.checked;

@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-ct3d-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
-  <link rel="stylesheet" href="/styles.css?v=linear1" />
+  <link rel="stylesheet" href="/styles.css?v=linear2" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -187,6 +187,25 @@
 
       <!-- Unified Flat Hairline Timeline -->
       <section class="timeline" id="timeline" aria-live="polite"></section>
+
+      <!-- Collapsible Recently Graded Section -->
+      <section class="timeline-group recently-graded-section hidden" id="recentlyGradedSection" aria-label="Recently graded assignments">
+        <button
+          type="button"
+          class="group-header group-header-toggle"
+          id="recentlyGradedToggle"
+          aria-expanded="true"
+          aria-controls="recentlyGradedList"
+        >
+          <span class="group-indicator group-indicator-graded"></span>
+          <h3 class="group-title">Recently Graded</h3>
+          <span class="group-count" id="recentlyGradedCount">0</span>
+          <svg class="group-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
+        <div class="group-list" id="recentlyGradedList"></div>
+      </section>
     </main>
   </div>
 

@@ -280,6 +280,144 @@ def build_discord_digest_payload(
     }
 
 
+def _format_points_label(points: Any) -> str:
+    if points is None:
+        return "Ungraded"
+    try:
+        val = float(points)
+    except (TypeError, ValueError):
+        return "Ungraded"
+    if val <= 0:
+        return "Ungraded"
+    return f"{int(val) if val.is_integer() else round(val, 1)} pts"
+
+
+def _format_score_result(score: Any, points_possible: Any, grade: str) -> str:
+    grade_clean = (grade or "").strip()
+    if score is not None:
+        try:
+            s_val = float(score)
+            s_str = str(int(s_val)) if s_val.is_integer() else str(round(s_val, 1))
+        except (TypeError, ValueError):
+            s_val = None
+            s_str = ""
+    else:
+        s_val = None
+        s_str = ""
+
+    pts_val = None
+    pts_str = ""
+    if points_possible is not None:
+        try:
+            p = float(points_possible)
+            if p > 0:
+                pts_val = p
+                pts_str = str(int(p)) if p.is_integer() else str(round(p, 1))
+        except (TypeError, ValueError):
+            pass
+
+    if s_val is not None and pts_val:
+        pct = round((s_val / pts_val) * 100)
+        res = f"**{s_str} / {pts_str}** ({pct}%)"
+        if grade_clean and not grade_clean.replace(".", "", 1).replace("%", "").isdigit():
+            res += f" · {grade_clean.capitalize()}"
+        return res
+    if grade_clean and not grade_clean.replace(".", "", 1).replace("%", "").isdigit():
+        return f"**{grade_clean.capitalize()}**"
+    if s_val is not None and s_val > 0:
+        return f"**{s_str} pts**" + (f" · {grade_clean}" if grade_clean and grade_clean != s_str else "")
+    if grade_clean:
+        return f"**{grade_clean}**"
+    return "**Graded**"
+
+
+def build_new_assignment_embed(item: dict[str, Any]) -> dict[str, Any]:
+    sydney_tz = get_sydney_tz()
+    title = _escape_md_label(item.get("title") or "Untitled Assignment")
+    url = (item.get("html_url") or "").strip()
+    subject = canvas_client.clean_course_name(item.get("course_name")) or "Canvas"
+
+    due_dt_utc = canvas_client.parse_iso_dt(item.get("due_at"))
+    if due_dt_utc is not None:
+        due_syd = due_dt_utc.astimezone(sydney_tz)
+        tz_label = due_syd.tzname() or "AEST/AEDT"
+        due_str = f"{_format_day_and_time(due_syd)} {tz_label}"
+    else:
+        due_str = "No due date"
+
+    embed: dict[str, Any] = {
+        "title": "New Assignment Posted",
+        "description": f"[{title}]({url})" if url else f"**{title}**",
+        "color": COLOR_TOMORROW,
+        "fields": [
+            {"name": "Subject", "value": subject, "inline": True},
+            {"name": "Due", "value": due_str, "inline": True},
+            {"name": "Points", "value": _format_points_label(item.get("points_possible")), "inline": True},
+        ],
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if url:
+        embed["url"] = url
+    return embed
+
+
+def build_mark_released_embed(item: dict[str, Any]) -> dict[str, Any]:
+    title = _escape_md_label(item.get("title") or "Untitled Assignment")
+    url = (item.get("html_url") or "").strip()
+    subject = canvas_client.clean_course_name(item.get("course_name")) or "Canvas"
+    result_str = _format_score_result(
+        item.get("score"),
+        item.get("points_possible"),
+        item.get("grade") or "",
+    )
+    comment = (item.get("submission_comment") or "").strip()
+
+    desc = f"[{title}]({url})" if url else f"**{title}**"
+    if comment:
+        desc += f"\n> {comment[:240]}"
+
+    embed: dict[str, Any] = {
+        "title": "Mark Released",
+        "description": desc,
+        "color": COLOR_ALL_CLEAR,
+        "fields": [
+            {"name": "Subject", "value": subject, "inline": True},
+            {"name": "Score", "value": result_str, "inline": True},
+        ],
+        "timestamp": item.get("graded_at") or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if url:
+        embed["url"] = url
+    return embed
+
+
+def send_realtime_update_alerts(
+    webhook_url: str,
+    new_assignments: list[dict[str, Any]],
+    new_grades: list[dict[str, Any]],
+) -> dict[str, Any]:
+    embeds: list[dict[str, Any]] = []
+    for item in new_grades:
+        embeds.append(build_mark_released_embed(item))
+    for item in new_assignments:
+        embeds.append(build_new_assignment_embed(item))
+
+    if not embeds:
+        return {"ok": True, "alerts_sent": 0, "batches": 0}
+
+    batches = 0
+    for idx in range(0, len(embeds), 10):
+        chunk = embeds[idx : idx + 10]
+        payload = {
+            "username": "Canvas Tracker",
+            "embeds": chunk,
+        }
+        post_to_discord_webhook(webhook_url, payload)
+        batches += 1
+
+    return {"ok": True, "alerts_sent": len(embeds), "batches": batches}
+
+
 def post_to_discord_webhook(webhook_url: str, payload: dict[str, Any], timeout: int = 15) -> dict[str, Any]:
     if not webhook_url:
         raise ValueError("DISCORD_WEBHOOK_URL is not configured in environment or .env")

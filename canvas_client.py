@@ -215,6 +215,61 @@ def clean_html_text(raw: Optional[str], max_len: int = 240) -> str:
     return text
 
 
+def clean_course_name(raw_name: Optional[str]) -> str:
+    if not raw_name:
+        return ""
+    cleaned = str(raw_name).strip()
+    cleaned = re.sub(
+        r"^(?:20\d{2}\s*[-–:]?\s*)?(?:(?:year|yr)\s*\d{1,2}|stage\s*\d)\s*[-–:]?\s*",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\s*(?:[-–]\s*)?(?:\(?\s*20\d{2}\s*\)?|\bterm\s*\d\b|\bsem(?:ester)?\s*\d\b)\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s*(?:[-–]\s*)?\(?\s*20\d{2}\s*\)?\s*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = WS_RE.sub(" ", cleaned).strip()
+    return cleaned or str(raw_name).strip()
+
+
+def extract_latest_submission_comment(submission: Any, max_len: int = 180) -> str:
+    if not isinstance(submission, dict):
+        return ""
+    raw_comments = submission.get("submission_comments")
+    if not isinstance(raw_comments, list) or not raw_comments:
+        return ""
+
+    student_id = submission.get("user_id")
+    valid: list[dict[str, Any]] = []
+    for c in raw_comments:
+        if not isinstance(c, dict):
+            continue
+        txt = clean_html_text(c.get("comment"), max_len=max_len)
+        if not txt:
+            continue
+        valid.append(
+            {
+                "text": txt,
+                "author_id": c.get("author_id"),
+                "created_at": c.get("created_at") or "",
+            }
+        )
+    if not valid:
+        return ""
+
+    # Prefer teacher/grader comments (author_id != student_id) over student's own comments
+    teacher_comments = [
+        c for c in valid if student_id is None or c["author_id"] != student_id
+    ]
+    pool = teacher_comments or valid
+    pool.sort(key=lambda c: c["created_at"])
+    return pool[-1]["text"]
+
+
 def parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
@@ -329,7 +384,18 @@ class CanvasClient:
         except CanvasError:
             return []
 
-    def sync_all(self, overdue_window_days: int = 30) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def fetch_submission_comment(self, course_id: str, assignment_id: str) -> str:
+        try:
+            data, _ = self._request_json(
+                f"{self.base_url}/api/v1/courses/{course_id}/assignments/{assignment_id}/submissions/self?include[]=submission_comments"
+            )
+            return extract_latest_submission_comment(data)
+        except Exception:
+            return ""
+
+    def sync_all(
+        self, overdue_window_days: int = 30
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(days=overdue_window_days)
 
@@ -337,6 +403,7 @@ class CanvasClient:
         course_by_id = {c["id"]: c for c in courses}
 
         items_by_id: dict[str, dict[str, Any]] = {}
+        tracked_by_id: dict[str, dict[str, Any]] = {}
         seen_assignment_ids: set[str] = set()
 
         # Fetch course assignments concurrently for fast sync
@@ -364,12 +431,42 @@ class CanvasClient:
                             submission.get("submitted_at")
                             or workflow_state in ("submitted", "graded", "pending_review")
                         )
+                        graded_at_iso = to_iso_utc(parse_iso_dt(submission.get("graded_at")))
+                        raw_score = submission.get("score")
+                        score_val: Optional[float] = None
+                        if raw_score is not None:
+                            try:
+                                score_val = float(raw_score)
+                            except (TypeError, ValueError):
+                                score_val = None
+                        raw_grade = submission.get("grade")
+                        grade_str = str(raw_grade).strip() if raw_grade not in (None, "") else ""
+                        comment_snippet = extract_latest_submission_comment(submission)
 
-                        # Keep upcoming assignments, past-30-day assignments, and undated assignments
+                        aid_str = str(aid)
+                        html_url = a.get("html_url") or f"{self.base_url}/courses/{course['id']}/assignments/{aid_str}"
+
+                        # Track every published assignment for diff alerts & Recently Graded
+                        tracked_by_id[aid_str] = {
+                            "assignment_id": aid_str,
+                            "course_id": course["id"],
+                            "course_name": course["name"],
+                            "short_course_name": clean_course_name(course["name"]),
+                            "title": title,
+                            "due_at": to_iso_utc(due_dt),
+                            "points_possible": a.get("points_possible"),
+                            "html_url": html_url,
+                            "workflow_state": workflow_state,
+                            "graded_at": graded_at_iso,
+                            "score": score_val,
+                            "grade": grade_str,
+                            "submission_comment": comment_snippet,
+                        }
+
+                        # Keep upcoming assignments, past-30-day assignments, and undated assignments in main timeline
                         if due_dt is not None and due_dt < cutoff:
                             continue
 
-                        aid_str = str(aid)
                         seen_assignment_ids.add(aid_str)
                         item_id = f"assignment_{aid_str}"
                         raw_desc = a.get("description")
@@ -384,13 +481,41 @@ class CanvasClient:
                             "description_html": sanitize_html(raw_desc, self.base_url),
                             "due_at": to_iso_utc(due_dt),
                             "lock_at": to_iso_utc(parse_iso_dt(a.get("lock_at"))),
-                            "html_url": a.get("html_url") or f"{self.base_url}/courses/{course['id']}/assignments/{aid_str}",
+                            "html_url": html_url,
                             "points_possible": a.get("points_possible"),
                             "submission_types": extract_submission_types(a.get("submission_types")),
                             "rubric": extract_rubric(a.get("rubric")),
                             "canvas_submitted": submitted,
                             "submission_state": workflow_state,
+                            "graded_at": graded_at_iso,
+                            "score": score_val,
+                            "grade": grade_str,
+                            "submission_comment": comment_snippet,
                         }
+
+        # Enrich the top 4 most recently graded assignments with teacher submission_comments if not already returned
+        recently_graded_candidates = sorted(
+            [t for t in tracked_by_id.values() if t.get("graded_at")],
+            key=lambda t: t["graded_at"],
+            reverse=True,
+        )[:4]
+        need_comments = [
+            t for t in recently_graded_candidates if not t.get("submission_comment") and t.get("course_id")
+        ]
+        if need_comments:
+            with ThreadPoolExecutor(max_workers=len(need_comments)) as pool:
+                comment_futs = {
+                    pool.submit(self.fetch_submission_comment, t["course_id"], t["assignment_id"]): t
+                    for t in need_comments
+                }
+                for fut in as_completed(comment_futs):
+                    entry = comment_futs[fut]
+                    snippet = fut.result()
+                    if snippet:
+                        entry["submission_comment"] = snippet
+                        item_key = f"assignment_{entry['assignment_id']}"
+                        if item_key in items_by_id:
+                            items_by_id[item_key]["submission_comment"] = snippet
 
         # Merge upcoming_events (catches calendar events or assignments not in the active list)
         upcoming_events = self.fetch_upcoming_events()
@@ -466,4 +591,4 @@ class CanvasClient:
                     "submission_state": "",
                 }
 
-        return courses, list(items_by_id.values())
+        return courses, list(items_by_id.values()), list(tracked_by_id.values())

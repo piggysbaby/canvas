@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import canvas_client
+
 DB_PATH = Path(os.environ.get("DB_PATH") or (Path(__file__).resolve().parent / "canvas_tracker.db"))
 
 COURSE_PALETTE = [
@@ -103,6 +105,23 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS seen_assignments (
+                assignment_id TEXT PRIMARY KEY,
+                course_id TEXT,
+                course_name TEXT DEFAULT '',
+                title TEXT NOT NULL,
+                due_at TEXT,
+                points_possible REAL,
+                html_url TEXT DEFAULT '',
+                workflow_state TEXT DEFAULT '',
+                graded_at TEXT,
+                score REAL,
+                grade TEXT DEFAULT '',
+                submission_comment TEXT DEFAULT '',
+                first_seen_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -116,6 +135,10 @@ def init_db() -> None:
             ("lock_at", "TEXT"),
             ("submission_types_json", "TEXT DEFAULT '[]'"),
             ("rubric_json", "TEXT DEFAULT '[]'"),
+            ("graded_at", "TEXT"),
+            ("score", "REAL"),
+            ("grade", "TEXT DEFAULT ''"),
+            ("submission_comment", "TEXT DEFAULT ''"),
         ]
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
@@ -189,9 +212,10 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                     id, canvas_id, item_type, course_id, course_name, title,
                     description, description_html, due_at, lock_at, html_url,
                     points_possible, submission_types_json, rubric_json,
-                    canvas_submitted, submission_state, updated_at
+                    canvas_submitted, submission_state, graded_at, score,
+                    grade, submission_comment, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     canvas_id = excluded.canvas_id,
                     item_type = excluded.item_type,
@@ -208,6 +232,10 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                     rubric_json = excluded.rubric_json,
                     canvas_submitted = excluded.canvas_submitted,
                     submission_state = excluded.submission_state,
+                    graded_at = excluded.graded_at,
+                    score = excluded.score,
+                    grade = excluded.grade,
+                    submission_comment = excluded.submission_comment,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -227,6 +255,10 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
                     json.dumps(item.get("rubric") or [], ensure_ascii=False),
                     1 if item.get("canvas_submitted") else 0,
                     item.get("submission_state", ""),
+                    item.get("graded_at"),
+                    item.get("score"),
+                    item.get("grade", ""),
+                    item.get("submission_comment", ""),
                     now,
                 ),
             )
@@ -238,6 +270,162 @@ def upsert_canvas_sync(courses: list[dict[str, Any]], items: list[dict[str, Any]
             conn.execute("DELETE FROM canvas_items")
 
     return {"courses": len(courses), "items": len(items)}
+
+
+def reconcile_seen_assignments(
+    tracked_assignments: list[dict[str, Any]],
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Compare live Canvas assignments against SQLite seen_assignments.
+
+    Cold-start protection: if seen_assignments is empty, silently record all
+    current assignments & graded states as baseline without emitting alerts.
+    """
+    now = utc_now_iso()
+    new_assignments: list[dict[str, Any]] = []
+    new_grades: list[dict[str, Any]] = []
+
+    with get_conn() as conn:
+        existing_rows = {
+            row["assignment_id"]: dict(row)
+            for row in conn.execute("SELECT * FROM seen_assignments").fetchall()
+        }
+
+        is_cold_start = len(existing_rows) == 0
+
+        if not is_cold_start:
+            for a in tracked_assignments:
+                aid = str(a["assignment_id"])
+                prev = existing_rows.get(aid)
+                if prev is None:
+                    new_assignments.append(a)
+                    # If brand-new assignment already comes with a released grade, also note it?
+                    # Keep brand-new separate so we don't double-ping for the same new item unless graded later.
+                    continue
+
+                now_graded_at = a.get("graded_at")
+                now_score = a.get("score")
+                now_grade = (a.get("grade") or "").strip()
+                now_state = (a.get("workflow_state") or "").lower()
+
+                prev_graded_at = prev.get("graded_at")
+                prev_score = prev.get("score")
+                prev_grade = (prev.get("grade") or "").strip()
+                prev_state = (prev.get("workflow_state") or "").lower()
+
+                now_is_graded = bool(
+                    now_graded_at
+                    or now_state == "graded"
+                    or now_score is not None
+                    or now_grade != ""
+                )
+                was_graded = bool(
+                    prev_graded_at
+                    or prev_state == "graded"
+                    or prev_score is not None
+                    or prev_grade != ""
+                )
+
+                graded_at_changed = bool(now_graded_at and now_graded_at != prev_graded_at)
+                score_changed = now_score is not None and now_score != prev_score
+                grade_changed = bool(now_grade and now_grade != prev_grade)
+
+                if now_is_graded and (not was_graded or graded_at_changed or score_changed or grade_changed):
+                    new_grades.append(a)
+
+        if not dry_run:
+            for a in tracked_assignments:
+                aid = str(a["assignment_id"])
+                conn.execute(
+                    """
+                    INSERT INTO seen_assignments (
+                        assignment_id, course_id, course_name, title, due_at,
+                        points_possible, html_url, workflow_state, graded_at,
+                        score, grade, submission_comment, first_seen_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(assignment_id) DO UPDATE SET
+                        course_id = excluded.course_id,
+                        course_name = excluded.course_name,
+                        title = excluded.title,
+                        due_at = excluded.due_at,
+                        points_possible = excluded.points_possible,
+                        html_url = excluded.html_url,
+                        workflow_state = excluded.workflow_state,
+                        graded_at = excluded.graded_at,
+                        score = excluded.score,
+                        grade = excluded.grade,
+                        submission_comment = CASE
+                            WHEN excluded.submission_comment != '' THEN excluded.submission_comment
+                            ELSE seen_assignments.submission_comment
+                        END,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        aid,
+                        str(a["course_id"]) if a.get("course_id") is not None else None,
+                        a.get("course_name", ""),
+                        a.get("title", ""),
+                        a.get("due_at"),
+                        a.get("points_possible"),
+                        a.get("html_url", ""),
+                        a.get("workflow_state", ""),
+                        a.get("graded_at"),
+                        a.get("score"),
+                        a.get("grade", ""),
+                        a.get("submission_comment", ""),
+                        now,
+                        now,
+                    ),
+                )
+
+    return {
+        "baseline_initialized": is_cold_start,
+        "new_assignments": [] if is_cold_start else new_assignments,
+        "new_grades": [] if is_cold_start else new_grades,
+    }
+
+
+def get_recently_graded(limit: int = 4) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        color_by_course = {
+            r["id"]: r["color"]
+            for r in conn.execute("SELECT id, color FROM courses").fetchall()
+        }
+        rows = conn.execute(
+            """
+            SELECT assignment_id, course_id, course_name, title, points_possible,
+                   html_url, graded_at, score, grade, submission_comment
+            FROM seen_assignments
+            WHERE graded_at IS NOT NULL
+              AND (score IS NOT NULL OR COALESCE(grade, '') != '')
+            ORDER BY graded_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for r in rows:
+        cid = r["course_id"]
+        cname = r["course_name"] or ""
+        results.append(
+            {
+                "id": r["assignment_id"],
+                "course_id": cid,
+                "course_name": cname,
+                "short_course_name": canvas_client.clean_course_name(cname),
+                "course_color": color_by_course.get(cid, "#2563EB") if cid else "#2563EB",
+                "title": r["title"],
+                "score": r["score"],
+                "points_possible": r["points_possible"],
+                "grade": r["grade"] or "",
+                "graded_at": r["graded_at"],
+                "html_url": r["html_url"] or "",
+                "submission_comment": r["submission_comment"] or "",
+            }
+        )
+    return results
 
 
 def get_dashboard_data() -> dict[str, Any]:
@@ -358,10 +546,12 @@ def get_dashboard_data() -> dict[str, Any]:
     notifications = [dict(r) for r in notif_rows]
     fired_alerts = [f"{r['task_key']}|{r['alert_type']}" for r in fired_rows]
     unread_count = sum(1 for n in notifications if not n["read_at"])
+    recently_graded = get_recently_graded(limit=4)
 
     return {
         "courses": courses,
         "items": items,
+        "recently_graded": recently_graded,
         "notifications": notifications,
         "unread_count": unread_count,
         "fired_alerts": fired_alerts,

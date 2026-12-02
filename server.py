@@ -26,20 +26,52 @@ mimetypes.add_type("image/svg+xml", ".svg")
 mimetypes.add_type("image/png", ".png")
 
 
-def perform_canvas_sync() -> dict[str, Any]:
+def perform_canvas_sync(dry_run_alerts: bool = False) -> dict[str, Any]:
     with SYNC_LOCK:
         base_url, token = canvas_client.get_canvas_config()
         now = db.utc_now_iso()
         try:
             client = canvas_client.CanvasClient(base_url, token)
-            courses, items = client.sync_all(overdue_window_days=30)
+            courses, items, tracked = client.sync_all(overdue_window_days=30)
             counts = db.upsert_canvas_sync(courses, items)
+            diff = db.reconcile_seen_assignments(tracked, dry_run=dry_run_alerts)
+
+            new_assignments = diff["new_assignments"]
+            new_grades = diff["new_grades"]
+            baseline_init = diff["baseline_initialized"]
+            alerts_sent = 0
+            alert_error = ""
+
+            if not dry_run_alerts and not baseline_init and (new_assignments or new_grades):
+                webhook_url, _ = discord_digest.get_discord_config()
+                if webhook_url:
+                    try:
+                        send_res = discord_digest.send_realtime_update_alerts(
+                            webhook_url, new_assignments, new_grades
+                        )
+                        alerts_sent = int(send_res.get("alerts_sent", 0))
+                    except Exception as exc:
+                        alert_error = str(exc)
+
             db.set_meta("last_sync_at", now)
             db.set_meta("last_sync_status", "ok")
             db.set_meta("last_sync_error", "")
             db.set_meta("last_sync_courses", str(counts["courses"]))
             db.set_meta("last_sync_items", str(counts["items"]))
-            return {"ok": True, "counts": counts, "synced_at": now}
+            return {
+                "ok": True,
+                "counts": counts,
+                "synced_at": now,
+                "updates": {
+                    "baseline": baseline_init,
+                    "new_assignments": len(new_assignments),
+                    "new_grades": len(new_grades),
+                    "alerts_sent": alerts_sent,
+                    "alert_error": alert_error,
+                    "new_assignment_items": new_assignments,
+                    "new_grade_items": new_grades,
+                },
+            }
         except Exception as exc:
             err_msg = str(exc)
             db.set_meta("last_sync_status", "error")
@@ -273,6 +305,73 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(self._minimal_digest_response(result, status_code), status=status_code)
 
+    def _authorize_cron_request(self, query_params: dict[str, list[str]]) -> bool:
+        _, cron_secret = discord_digest.get_discord_config()
+        provided_secret = self._extract_cron_secret(query_params)
+        if provided_secret:
+            return bool(cron_secret and hmac.compare_digest(provided_secret, cron_secret))
+        return not cron_secret
+
+    def _handle_check_updates(
+        self,
+        parsed: urllib.parse.ParseResult,
+        body: Optional[dict[str, Any]] = None,
+    ) -> None:
+        query_params = urllib.parse.parse_qs(parsed.query)
+        payload_body = body or {}
+        q_first = lambda k: (query_params.get(k) or [None])[0]
+        verbose = _truthy_param(q_first("verbose")) or _truthy_param(payload_body.get("verbose"))
+
+        if not self._authorize_cron_request(query_params):
+            err_payload = (
+                {
+                    "ok": False,
+                    "error": "Unauthorized. Provide a valid ?secret=... or Authorization: Bearer <CRON_SECRET>.",
+                }
+                if verbose
+                else {"ok": False, "error": "Unauthorized"}
+            )
+            self._send_json(err_payload, status=HTTPStatus.UNAUTHORIZED)
+            return
+
+        dry_run = _truthy_param(q_first("dry_run")) or _truthy_param(payload_body.get("dry_run"))
+        sync_res = perform_canvas_sync(dry_run_alerts=dry_run)
+
+        if not sync_res.get("ok"):
+            raw_err = str(sync_res.get("error") or "Sync failed").replace("\n", " ").strip()
+            if not verbose and len(raw_err) > 120:
+                raw_err = raw_err[:117].rstrip() + "..."
+            self._send_json({"ok": False, "error": raw_err}, status=502)
+            return
+
+        upd = sync_res.get("updates") or {}
+        if verbose:
+            self._send_json(
+                {
+                    "ok": True,
+                    "dry_run": dry_run,
+                    "baseline": bool(upd.get("baseline")),
+                    "new_assignments": int(upd.get("new_assignments", 0)),
+                    "new_grades": int(upd.get("new_grades", 0)),
+                    "alerts_sent": int(upd.get("alerts_sent", 0)),
+                    "alert_error": upd.get("alert_error") or "",
+                    "new_assignment_items": upd.get("new_assignment_items") or [],
+                    "new_grade_items": upd.get("new_grade_items") or [],
+                }
+            )
+            return
+
+        minimal: dict[str, Any] = {
+            "ok": True,
+            "new_assignments": int(upd.get("new_assignments", 0)),
+            "new_grades": int(upd.get("new_grades", 0)),
+        }
+        if upd.get("baseline"):
+            minimal["baseline"] = True
+        if dry_run:
+            minimal["dry_run"] = True
+        self._send_json(minimal)
+
     def _send_json(
         self,
         payload: Any,
@@ -370,6 +469,10 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             self._handle_discord_digest(parsed)
             return
 
+        if path.rstrip("/") == "/api/check-updates":
+            self._handle_check_updates(parsed)
+            return
+
         if path == "/api/dashboard":
             base_url, _ = canvas_client.get_canvas_config()
             webhook_url, _ = discord_digest.get_discord_config()
@@ -399,7 +502,7 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
         except json.JSONDecodeError:
-            if path.rstrip("/") == "/api/digest/discord":
+            if path.rstrip("/") in ("/api/digest/discord", "/api/check-updates"):
                 body = {}
             else:
                 self._send_json({"error": "Invalid JSON body"}, status=400)
@@ -409,8 +512,20 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             self._handle_discord_digest(parsed, body=body)
             return
 
+        if path.rstrip("/") == "/api/check-updates":
+            self._handle_check_updates(parsed, body=body)
+            return
+
         if path == "/api/sync":
             result = perform_canvas_sync()
+            # Keep /api/sync response compact (drop raw verbose item arrays from updates summary)
+            if isinstance(result.get("updates"), dict):
+                result["updates"] = {
+                    "baseline": bool(result["updates"].get("baseline")),
+                    "new_assignments": int(result["updates"].get("new_assignments", 0)),
+                    "new_grades": int(result["updates"].get("new_grades", 0)),
+                    "alerts_sent": int(result["updates"].get("alerts_sent", 0)),
+                }
             base_url, _ = canvas_client.get_canvas_config()
             webhook_url, _ = discord_digest.get_discord_config()
             dashboard = db.get_dashboard_data()
