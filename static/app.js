@@ -40,6 +40,7 @@ const el = {
 
   syncStatus: document.getElementById("syncStatus"),
   syncBtn: document.getElementById("syncBtn"),
+  calendarBtn: document.getElementById("calendarBtn"),
   retrySyncBtn: document.getElementById("retrySyncBtn"),
   syncErrorBanner: document.getElementById("syncErrorBanner"),
   syncErrorText: document.getElementById("syncErrorText"),
@@ -112,6 +113,12 @@ const el = {
   editTaskDue: document.getElementById("editTaskDue"),
   editTaskCourse: document.getElementById("editTaskCourse"),
   editTaskNotes: document.getElementById("editTaskNotes"),
+
+  calendarModalBackdrop: document.getElementById("calendarModalBackdrop"),
+  closeCalendarModalBtn: document.getElementById("closeCalendarModalBtn"),
+  doneCalendarModalBtn: document.getElementById("doneCalendarModalBtn"),
+  calendarFeedUrl: document.getElementById("calendarFeedUrl"),
+  copyCalendarUrlBtn: document.getElementById("copyCalendarUrlBtn"),
 
   toastContainer: document.getElementById("toastContainer"),
 };
@@ -1062,6 +1069,56 @@ function closeEditModal() {
   el.editModalBackdrop.classList.add("hidden");
 }
 
+function openCalendarModal() {
+  if (!el.calendarModalBackdrop) return;
+  closeDetailDrawer();
+  closeDrawer();
+  const feedUrl = `${window.location.origin}/api/calendar.ics`;
+  if (el.calendarFeedUrl) {
+    el.calendarFeedUrl.value = feedUrl;
+  }
+  if (el.copyCalendarUrlBtn) {
+    el.copyCalendarUrlBtn.textContent = "Copy URL";
+  }
+  el.calendarModalBackdrop.classList.remove("hidden");
+}
+
+function closeCalendarModal() {
+  if (!el.calendarModalBackdrop) return;
+  el.calendarModalBackdrop.classList.add("hidden");
+}
+
+async function copyCalendarUrl() {
+  const url = el.calendarFeedUrl?.value || `${window.location.origin}/api/calendar.ics`;
+  let copied = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied && el.calendarFeedUrl) {
+    el.calendarFeedUrl.select();
+    el.calendarFeedUrl.setSelectionRange(0, url.length);
+    try {
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    }
+  }
+  if (el.copyCalendarUrlBtn) {
+    el.copyCalendarUrlBtn.textContent = copied ? "Copied!" : "Selected";
+    setTimeout(() => {
+      if (el.copyCalendarUrlBtn) el.copyCalendarUrlBtn.textContent = "Copy URL";
+    }, 2000);
+  }
+  if (copied) {
+    showToast("Calendar URL copied", "Paste it into Apple Calendar or Google Calendar.", "success");
+  }
+}
+
 async function submitEditModal(e) {
   e.preventDefault();
   const id = el.editTaskId.value;
@@ -1626,6 +1683,9 @@ function setActiveView(view) {
 function bindEvents() {
   el.themeToggleBtn.addEventListener("click", toggleTheme);
   el.syncBtn.addEventListener("click", () => syncCanvas());
+  if (el.calendarBtn) {
+    el.calendarBtn.addEventListener("click", openCalendarModal);
+  }
   el.retrySyncBtn.addEventListener("click", () => syncCanvas());
 
   el.testNotifTopBtn.addEventListener("click", sendTestNotification);
@@ -1837,12 +1897,29 @@ function bindEvents() {
   });
   el.editTaskForm.addEventListener("submit", submitEditModal);
 
+  // Calendar modal
+  if (el.closeCalendarModalBtn) {
+    el.closeCalendarModalBtn.addEventListener("click", closeCalendarModal);
+  }
+  if (el.doneCalendarModalBtn) {
+    el.doneCalendarModalBtn.addEventListener("click", closeCalendarModal);
+  }
+  if (el.calendarModalBackdrop) {
+    el.calendarModalBackdrop.addEventListener("click", (e) => {
+      if (e.target === el.calendarModalBackdrop) closeCalendarModal();
+    });
+  }
+  if (el.copyCalendarUrlBtn) {
+    el.copyCalendarUrlBtn.addEventListener("click", copyCalendarUrl);
+  }
+
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeDetailDrawer();
       closeDrawer();
       closeEditModal();
+      closeCalendarModal();
     }
   });
 }

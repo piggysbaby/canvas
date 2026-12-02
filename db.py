@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -113,6 +113,7 @@ def init_db() -> None:
                 title TEXT NOT NULL,
                 due_at TEXT,
                 points_possible REAL,
+                grading_type TEXT DEFAULT '',
                 html_url TEXT DEFAULT '',
                 workflow_state TEXT DEFAULT '',
                 graded_at TEXT,
@@ -143,6 +144,13 @@ def init_db() -> None:
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE canvas_items ADD COLUMN {col_name} {col_def}")
+
+        seen_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(seen_assignments)").fetchall()
+        }
+        if "grading_type" not in seen_cols:
+            conn.execute("ALTER TABLE seen_assignments ADD COLUMN grading_type TEXT DEFAULT ''")
 
 
 def set_meta(key: str, value: str) -> None:
@@ -340,16 +348,17 @@ def reconcile_seen_assignments(
                     """
                     INSERT INTO seen_assignments (
                         assignment_id, course_id, course_name, title, due_at,
-                        points_possible, html_url, workflow_state, graded_at,
-                        score, grade, submission_comment, first_seen_at, updated_at
+                        points_possible, grading_type, html_url, workflow_state,
+                        graded_at, score, grade, submission_comment, first_seen_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(assignment_id) DO UPDATE SET
                         course_id = excluded.course_id,
                         course_name = excluded.course_name,
                         title = excluded.title,
                         due_at = excluded.due_at,
                         points_possible = excluded.points_possible,
+                        grading_type = excluded.grading_type,
                         html_url = excluded.html_url,
                         workflow_state = excluded.workflow_state,
                         graded_at = excluded.graded_at,
@@ -368,6 +377,7 @@ def reconcile_seen_assignments(
                         a.get("title", ""),
                         a.get("due_at"),
                         a.get("points_possible"),
+                        (a.get("grading_type") or "").strip().lower(),
                         a.get("html_url", ""),
                         a.get("workflow_state", ""),
                         a.get("graded_at"),
@@ -395,37 +405,60 @@ def get_recently_graded(limit: int = 4) -> list[dict[str, Any]]:
         rows = conn.execute(
             """
             SELECT assignment_id, course_id, course_name, title, points_possible,
-                   html_url, graded_at, score, grade, submission_comment
+                   grading_type, html_url, graded_at, score, grade, submission_comment
             FROM seen_assignments
             WHERE graded_at IS NOT NULL
               AND (score IS NOT NULL OR COALESCE(grade, '') != '')
             ORDER BY graded_at DESC
-            LIMIT ?
-            """,
-            (limit,),
+            """
         ).fetchall()
 
-    results: list[dict[str, Any]] = []
+    cutoff_7d = datetime.now(timezone.utc) - timedelta(days=7)
+    tier1: list[dict[str, Any]] = []
+    tier2: list[dict[str, Any]] = []
+
     for r in rows:
         cid = r["course_id"]
         cname = r["course_name"] or ""
-        results.append(
-            {
-                "id": r["assignment_id"],
-                "course_id": cid,
-                "course_name": cname,
-                "short_course_name": canvas_client.clean_course_name(cname),
-                "course_color": color_by_course.get(cid, "#2563EB") if cid else "#2563EB",
-                "title": r["title"],
-                "score": r["score"],
-                "points_possible": r["points_possible"],
-                "grade": r["grade"] or "",
-                "graded_at": r["graded_at"],
-                "html_url": r["html_url"] or "",
-                "submission_comment": r["submission_comment"] or "",
-            }
+        gtype = (r["grading_type"] or "").strip().lower()
+        grade_str = (r["grade"] or "").strip()
+        grade_low = grade_str.lower()
+        score_val = r["score"]
+        pts_val = r["points_possible"]
+        graded_dt = canvas_client.parse_iso_dt(r["graded_at"])
+
+        entry = {
+            "id": r["assignment_id"],
+            "course_id": cid,
+            "course_name": cname,
+            "short_course_name": canvas_client.clean_course_name(cname),
+            "course_color": color_by_course.get(cid, "#2563EB") if cid else "#2563EB",
+            "title": r["title"],
+            "score": score_val,
+            "points_possible": pts_val,
+            "grading_type": gtype,
+            "grade": grade_str,
+            "graded_at": r["graded_at"],
+            "html_url": r["html_url"] or "",
+            "submission_comment": r["submission_comment"] or "",
+        }
+
+        is_pass_fail = (
+            gtype == "pass_fail"
+            or grade_low in ("complete", "incomplete")
+            or (gtype == "" and score_val == 0.0 and (pts_val is None or pts_val == 0.0) and grade_low in ("", "complete", "incomplete"))
         )
-    return results
+        has_real_score_or_grade = (
+            score_val is not None or bool(grade_str)
+        ) and not is_pass_fail
+
+        if graded_dt is not None and graded_dt >= cutoff_7d and has_real_score_or_grade:
+            tier1.append(entry)
+        else:
+            tier2.append(entry)
+
+    # Tier 1 (recent 7d numeric/letter/percentage grades) first, backfilled by Tier 2
+    return (tier1 + tier2)[:limit]
 
 
 def get_dashboard_data() -> dict[str, Any]:

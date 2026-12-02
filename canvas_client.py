@@ -447,6 +447,7 @@ class CanvasClient:
                         html_url = a.get("html_url") or f"{self.base_url}/courses/{course['id']}/assignments/{aid_str}"
 
                         # Track every published assignment for diff alerts & Recently Graded
+                        grading_type = (a.get("grading_type") or "").strip().lower()
                         tracked_by_id[aid_str] = {
                             "assignment_id": aid_str,
                             "course_id": course["id"],
@@ -455,6 +456,7 @@ class CanvasClient:
                             "title": title,
                             "due_at": to_iso_utc(due_dt),
                             "points_possible": a.get("points_possible"),
+                            "grading_type": grading_type,
                             "html_url": html_url,
                             "workflow_state": workflow_state,
                             "graded_at": graded_at_iso,
@@ -493,12 +495,25 @@ class CanvasClient:
                             "submission_comment": comment_snippet,
                         }
 
-        # Enrich the top 4 most recently graded assignments with teacher submission_comments if not already returned
-        recently_graded_candidates = sorted(
-            [t for t in tracked_by_id.values() if t.get("graded_at")],
-            key=lambda t: t["graded_at"],
-            reverse=True,
-        )[:4]
+        # Enrich the top 4 priority recently graded assignments with teacher submission_comments
+        seven_days_ago_iso = to_iso_utc(now - timedelta(days=7)) or ""
+
+        def _is_tier1_graded(t: dict[str, Any]) -> bool:
+            ga = t.get("graded_at") or ""
+            if not ga or ga < seven_days_ago_iso:
+                return False
+            gt = (t.get("grading_type") or "").lower()
+            grade_low = (t.get("grade") or "").strip().lower()
+            if gt == "pass_fail" or grade_low in ("complete", "incomplete"):
+                return False
+            has_numeric = t.get("score") is not None and (t.get("points_possible") or 0) > 0
+            has_letter = bool(grade_low) and grade_low not in ("complete", "incomplete")
+            return has_numeric or has_letter or (t.get("score") is not None and gt != "pass_fail")
+
+        graded_all = [t for t in tracked_by_id.values() if t.get("graded_at")]
+        tier1 = sorted([t for t in graded_all if _is_tier1_graded(t)], key=lambda t: t["graded_at"], reverse=True)
+        tier2 = sorted([t for t in graded_all if not _is_tier1_graded(t)], key=lambda t: t["graded_at"], reverse=True)
+        recently_graded_candidates = (tier1 + tier2)[:4]
         need_comments = [
             t for t in recently_graded_candidates if not t.get("submission_comment") and t.get("course_id")
         ]

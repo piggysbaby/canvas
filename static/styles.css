@@ -425,7 +425,8 @@ html, body {
   align-items: center;
   gap: 6px;
   padding-bottom: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   margin-left: auto;
 }
 
@@ -493,6 +494,8 @@ textarea.text-input {
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   user-select: none;
   transition: border-color 0.14s ease, color 0.14s ease;
@@ -1706,6 +1709,75 @@ body.drawer-open {
   margin-top: 4px;
 }
 
+/* Calendar Subscription Modal */
+.calendar-modal-card {
+  width: min(490px, 100%);
+}
+
+.calendar-modal-intro {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.calendar-url-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.calendar-url-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px !important;
+  background: var(--bg) !important;
+  color: var(--text-secondary);
+}
+
+.calendar-url-row .btn {
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.calendar-instructions {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.calendar-instructions p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.calendar-instructions strong {
+  color: var(--text);
+}
+
+.calendar-instructions code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.calendar-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
 /* ---------------- Toasts ---------------- */
 .toast-container {
   position: fixed;
@@ -1757,6 +1829,14 @@ body.drawer-open {
   .toolbar-filters {
     width: 100%;
     margin-left: 0;
+    flex-wrap: nowrap;
+  }
+  .toolbar-filters .search-wrap {
+    flex: 1;
+    min-width: 110px;
+  }
+  .toolbar-filters .search-input {
+    width: 100%;
   }
 }
 

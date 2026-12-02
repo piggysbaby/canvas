@@ -5,6 +5,7 @@ import mimetypes
 import os
 import threading
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,6 +86,153 @@ def _truthy_param(value: Any) -> bool:
     if value is None:
         return False
     return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ics_escape(value: str) -> str:
+    text = (value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\\", "\\\\")
+    text = text.replace(";", "\\;")
+    text = text.replace(",", "\\,")
+    text = text.replace("\n", "\\n")
+    return text
+
+
+def _ics_fold_line(line: str, limit: int = 75) -> str:
+    """Fold a single iCalendar content line to <= 75 UTF-8 octets per RFC 5545 §3.1."""
+    raw = line.encode("utf-8")
+    if len(raw) <= limit:
+        return line
+    chunks: list[str] = []
+    cur = ""
+    cur_bytes = 0
+    max_bytes = limit
+    for ch in line:
+        ch_bytes = len(ch.encode("utf-8"))
+        if cur_bytes + ch_bytes > max_bytes and cur:
+            chunks.append(cur)
+            cur = " " + ch
+            cur_bytes = 1 + ch_bytes
+            max_bytes = limit
+        else:
+            cur += ch
+            cur_bytes += ch_bytes
+    if cur:
+        chunks.append(cur)
+    return "\r\n".join(chunks)
+
+
+def _ics_utc_stamp(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _build_event_uid(item: dict[str, Any]) -> str:
+    source = item.get("source")
+    raw_id = str(item.get("id") or "")
+    if source == "canvas":
+        if raw_id.startswith("assignment_"):
+            clean_id = raw_id[len("assignment_") :]
+            return f"canvas-{clean_id}@canvas-tracker"
+        if raw_id.startswith("event_"):
+            clean_id = raw_id[len("event_") :]
+            return f"canvas-event-{clean_id}@canvas-tracker"
+        return f"canvas-{raw_id}@canvas-tracker"
+    return f"custom-{raw_id}@canvas-tracker"
+
+
+def build_ics_calendar(
+    items: list[dict[str, Any]],
+    now_utc: Optional[datetime] = None,
+) -> str:
+    now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    dtstamp = _ics_utc_stamp(now_dt)
+
+    lines: list[str] = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Canvas Tracker//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-CALNAME:Canvas Homework",
+        "X-WR-CALDESC:Upcoming Canvas LMS assignments and custom homework tasks",
+        "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
+        "X-PUBLISHED-TTL:PT1H",
+    ]
+
+    active_events: list[tuple[datetime, dict[str, Any]]] = []
+    for item in items:
+        if item.get("completed"):
+            continue
+        due_dt = canvas_client.parse_iso_dt(item.get("due_at"))
+        if due_dt is None:
+            continue
+        active_events.append((due_dt, item))
+
+    active_events.sort(key=lambda pair: pair[0])
+
+    for due_dt, item in active_events:
+        start_dt = due_dt - timedelta(minutes=30)
+        uid = _build_event_uid(item)
+        title = (item.get("title") or "Untitled Task").strip()
+        short_subject = canvas_client.clean_course_name(item.get("course_name"))
+        if short_subject:
+            summary = f"[{short_subject}] {title}"
+        elif item.get("source") == "custom":
+            summary = f"[Custom] {title}"
+        else:
+            summary = title
+
+        notes_clean = canvas_client.clean_html_text(
+            item.get("notes") or item.get("description_html") or "", max_len=500
+        )
+        html_url = (item.get("html_url") or "").strip()
+
+        desc_parts: list[str] = []
+        if notes_clean:
+            desc_parts.append(notes_clean)
+        if html_url:
+            desc_parts.append(f"Open in Canvas: {html_url}")
+        description = "\n\n".join(desc_parts) if desc_parts else summary
+
+        lines.extend(
+            [
+                "BEGIN:VEVENT",
+                f"UID:{_ics_escape(uid)}",
+                f"DTSTAMP:{dtstamp}",
+                f"DTSTART:{_ics_utc_stamp(start_dt)}",
+                f"DTEND:{_ics_utc_stamp(due_dt)}",
+                f"SUMMARY:{_ics_escape(summary)}",
+                f"DESCRIPTION:{_ics_escape(description)}",
+            ]
+        )
+        if html_url:
+            lines.append(f"URL:{html_url}")
+        lines.extend(
+            [
+                "BEGIN:VALARM",
+                "ACTION:DISPLAY",
+                "TRIGGER:-PT24H",
+                f"DESCRIPTION:{_ics_escape('Due in 24 hours: ' + summary)}",
+                "END:VALARM",
+                "BEGIN:VALARM",
+                "ACTION:DISPLAY",
+                "TRIGGER:-PT2H",
+                f"DESCRIPTION:{_ics_escape('Due in 2 hours: ' + summary)}",
+                "END:VALARM",
+                "END:VEVENT",
+            ]
+        )
+
+    lines.append("END:VCALENDAR")
+    folded = [_ics_fold_line(line) for line in lines]
+    return "\r\n".join(folded) + "\r\n"
+
+
+def maybe_refresh_canvas_for_calendar(max_age_minutes: int = 15) -> None:
+    meta = db.get_meta_map()
+    last_sync_dt = canvas_client.parse_iso_dt(meta.get("last_sync_at"))
+    now = datetime.now(timezone.utc)
+    if last_sync_dt is None or (now - last_sync_dt) > timedelta(minutes=max_age_minutes):
+        perform_canvas_sync()
 
 
 def perform_discord_digest(
@@ -433,6 +581,32 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(data)
 
+    def _handle_calendar_ics(self, parsed: urllib.parse.ParseResult, head_only: bool = False) -> None:
+        query_params = urllib.parse.parse_qs(parsed.query)
+        q_first = lambda k: (query_params.get(k) or [None])[0]
+        skip_sync = _truthy_param(q_first("skip_sync"))
+        download = _truthy_param(q_first("download"))
+
+        if not skip_sync and not head_only:
+            try:
+                maybe_refresh_canvas_for_calendar(max_age_minutes=15)
+            except Exception:
+                pass
+
+        dashboard = db.get_dashboard_data()
+        ics_text = build_ics_calendar(dashboard["items"])
+        body = ics_text.encode("utf-8")
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/calendar; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        if download:
+            self.send_header("Content-Disposition", 'attachment; filename="canvas-homework.ics"')
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -445,6 +619,9 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                 },
                 head_only=True,
             )
+            return
+        if path == "/api/calendar.ics":
+            self._handle_calendar_ics(parsed, head_only=True)
             return
         self._serve_static(path, head_only=True)
 
@@ -463,6 +640,10 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
                     "cron_secret_configured": bool(cron_secret),
                 }
             )
+            return
+
+        if path == "/api/calendar.ics":
+            self._handle_calendar_ics(parsed, head_only=False)
             return
 
         if path.rstrip("/") == "/api/digest/discord":
