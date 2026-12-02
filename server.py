@@ -739,6 +739,85 @@ class CanvasTrackerHandler(BaseHTTPRequestHandler):
             self._send_json({"sync": result, "dashboard": dashboard}, status=status_code)
             return
 
+        if path == "/api/tasks/smart-add":
+            raw_text = str(body.get("text") or "").strip()
+            if not raw_text:
+                self._send_json({"error": "Please enter at least one homework task."}, status=400)
+                return
+
+            dash_before = db.get_dashboard_data()
+            courses = dash_before["courses"]
+            short_to_course: dict[str, dict[str, Any]] = {}
+            available_subjects: list[str] = []
+            for c in courses:
+                short_name = canvas_client.clean_course_name(c["name"])
+                if short_name and short_name not in short_to_course:
+                    short_to_course[short_name.lower()] = c
+                    available_subjects.append(short_name)
+
+            now_syd = datetime.now(timezone.utc).astimezone(discord_digest.get_sydney_tz())
+            parsed_res = estimator.parse_natural_tasks(raw_text, available_subjects, now_syd)
+            parsed_tasks = parsed_res.get("tasks") or []
+            if not parsed_tasks:
+                self._send_json({"error": "Could not extract any tasks from that text."}, status=400)
+                return
+
+            tasks_to_create: list[dict[str, Any]] = []
+            for pt in parsed_tasks:
+                subj = pt.get("subject") or ""
+                matched_course = short_to_course.get(subj.lower()) if subj else None
+                tasks_to_create.append(
+                    {
+                        "title": pt["title"],
+                        "due_at": pt.get("due_at"),
+                        "course_id": matched_course["id"] if matched_course else None,
+                        "course_name": matched_course["name"] if matched_course else subj,
+                        "notes": "",
+                    }
+                )
+
+            created = db.create_custom_tasks(tasks_to_create)
+            created_summaries: list[dict[str, Any]] = []
+            for row, pt in zip(created, parsed_tasks):
+                tkey = f"custom:{row['id']}"
+                task_obj = db.get_task_for_estimate(tkey)
+                chash = estimator.compute_content_hash(task_obj) if task_obj else ""
+                est_mins = estimator.round_to_human_minutes(pt.get("estimated_minutes") or 30)
+                db.upsert_single_estimate(
+                    task_id=tkey,
+                    estimated_minutes=est_mins,
+                    estimate_reason=pt.get("estimate_reason") or "Estimated from your quick-add note.",
+                    content_hash=chash,
+                    is_manual_estimate=False,
+                    estimate_source=pt.get("estimate_source") or "heuristic",
+                )
+                created_summaries.append(
+                    {
+                        "id": row["id"],
+                        "task_key": tkey,
+                        "title": row["title"],
+                        "subject": canvas_client.clean_course_name(row["course_name"]) if row["course_name"] else None,
+                        "due_at": row["due_at"],
+                        "estimated_minutes": est_mins,
+                    }
+                )
+
+            base_url, _ = canvas_client.get_canvas_config()
+            webhook_url, _ = discord_digest.get_discord_config()
+            dashboard = db.get_dashboard_data()
+            dashboard["canvas_base_url"] = base_url
+            dashboard["discord_configured"] = bool(webhook_url)
+            self._send_json(
+                {
+                    "ok": True,
+                    "parser_source": parsed_res.get("parser_source", "fallback"),
+                    "created": created_summaries,
+                    "dashboard": dashboard,
+                },
+                status=201,
+            )
+            return
+
         if path == "/api/tasks":
             tasks_in = body.get("tasks") if isinstance(body.get("tasks"), list) else [body]
             created = db.create_custom_tasks(tasks_in)

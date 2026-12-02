@@ -1,6 +1,5 @@
 import {
   fromLocalDateTimeInput,
-  parsePastedInput,
   toLocalDateTimeInput,
 } from "/parser.js";
 
@@ -29,8 +28,7 @@ const state = {
     showUndated: false,
     quickWinsOnly: false,
   },
-  quickAddExpanded: false,
-  parsedDrafts: [],
+  smartAdding: false,
   syncing: false,
   timersStarted: false,
   activeDetailKey: null,
@@ -48,7 +46,6 @@ const el = {
   retrySyncBtn: document.getElementById("retrySyncBtn"),
   syncErrorBanner: document.getElementById("syncErrorBanner"),
   syncErrorText: document.getElementById("syncErrorText"),
-  testNotifTopBtn: document.getElementById("testNotifTopBtn"),
   testNotifDrawerBtn: document.getElementById("testNotifDrawerBtn"),
   notifBellBtn: document.getElementById("notifBellBtn"),
   notifBadge: document.getElementById("notifBadge"),
@@ -73,14 +70,9 @@ const el = {
   showUndatedToggle: document.getElementById("showUndatedToggle"),
 
   quickAddBar: document.getElementById("quickAddBar"),
-  quickAddTrigger: document.getElementById("quickAddTrigger"),
-  quickAddComposer: document.getElementById("quickAddComposer"),
   quickPasteInput: document.getElementById("quickPasteInput"),
-  clearPasteBtn: document.getElementById("clearPasteBtn"),
-  parsedPreview: document.getElementById("parsedPreview"),
-  parsedCount: document.getElementById("parsedCount"),
-  parsedList: document.getElementById("parsedList"),
-  saveParsedBtn: document.getElementById("saveParsedBtn"),
+  smartAddBtn: document.getElementById("smartAddBtn"),
+  smartAddBtnLabel: document.getElementById("smartAddBtnLabel"),
 
   timeline: document.getElementById("timeline"),
   recentlyGradedSection: document.getElementById("recentlyGradedSection"),
@@ -546,146 +538,74 @@ function buildCourseSelectHtml(selectedId) {
   return opts.join("");
 }
 
-// ---------------- Expandable Single-Line Quick-Add Bar ----------------
+// ---------------- Smart Natural-Language Quick-Add ----------------
 
-function expandQuickAdd() {
-  if (state.quickAddExpanded) {
-    el.quickPasteInput.focus();
-    return;
+function autoResizeQuickAdd() {
+  if (!el.quickPasteInput) return;
+  if (!el.quickPasteInput.value) {
+    el.quickPasteInput.style.height = "30px";
+    el.quickPasteInput.style.overflowY = "hidden";
+  } else {
+    el.quickPasteInput.style.height = "auto";
+    const sh = el.quickPasteInput.scrollHeight;
+    el.quickPasteInput.style.height = `${Math.max(30, Math.min(sh, 180))}px`;
+    el.quickPasteInput.style.overflowY = sh > 180 ? "auto" : "hidden";
   }
-  state.quickAddExpanded = true;
-  el.quickAddBar.classList.add("is-expanded");
-  el.quickAddTrigger.classList.add("hidden");
-  el.quickAddTrigger.setAttribute("aria-expanded", "true");
-  el.quickAddComposer.classList.remove("hidden");
-  el.quickPasteInput.focus();
+  if (el.smartAddBtn && !state.smartAdding) {
+    el.smartAddBtn.disabled = !el.quickPasteInput.value.trim();
+  }
 }
 
-function collapseQuickAdd({ clear = false } = {}) {
-  if (clear) {
-    el.quickPasteInput.value = "";
-    state.parsedDrafts = [];
-    el.parsedPreview.classList.add("hidden");
-    el.parsedList.innerHTML = "";
-    el.saveParsedBtn.disabled = true;
-    el.saveParsedBtn.textContent = "Save Task";
-  }
-  state.quickAddExpanded = false;
-  el.quickAddBar.classList.remove("is-expanded");
-  el.quickAddComposer.classList.add("hidden");
-  el.quickAddTrigger.classList.remove("hidden");
-  el.quickAddTrigger.setAttribute("aria-expanded", "false");
-}
+async function submitSmartQuickAdd() {
+  if (state.smartAdding || !el.quickPasteInput) return;
+  const text = el.quickPasteInput.value.trim();
+  if (!text) return;
 
-function updateQuickPastePreview() {
-  const text = el.quickPasteInput.value;
-  const parsed = parsePastedInput(text, state.courses, new Date());
-  state.parsedDrafts = parsed;
+  state.smartAdding = true;
+  el.quickAddBar.classList.add("is-parsing");
+  el.quickPasteInput.disabled = true;
+  el.smartAddBtn.disabled = true;
+  el.smartAddBtnLabel.textContent = "Parsing…";
 
-  if (!parsed.length) {
-    el.parsedPreview.classList.add("hidden");
-    el.parsedList.innerHTML = "";
-    el.saveParsedBtn.disabled = true;
-    el.saveParsedBtn.textContent = "Save Task";
-    return;
-  }
-
-  el.parsedPreview.classList.remove("hidden");
-  el.saveParsedBtn.disabled = false;
-  renderParsedDrafts();
-}
-
-function renderParsedDrafts() {
-  const drafts = state.parsedDrafts;
-  if (!drafts.length) {
-    el.parsedPreview.classList.add("hidden");
-    el.parsedList.innerHTML = "";
-    el.saveParsedBtn.disabled = true;
-    el.saveParsedBtn.textContent = "Save Task";
-    return;
-  }
-
-  el.parsedCount.textContent =
-    drafts.length === 1 ? "1 task parsed — tweak before saving" : `${drafts.length} tasks parsed — tweak before saving`;
-  el.saveParsedBtn.textContent = drafts.length === 1 ? "Save Task" : `Save All (${drafts.length})`;
-  el.saveParsedBtn.disabled = false;
-
-  el.parsedList.innerHTML = drafts
-    .map(
-      (d, idx) => `
-      <div class="parsed-row" data-draft-idx="${idx}">
-        <input
-          type="text"
-          class="text-input draft-title"
-          value="${escapeHtml(d.title)}"
-          placeholder="Task title"
-          aria-label="Parsed task title"
-        />
-        <input
-          type="datetime-local"
-          class="text-input draft-due"
-          value="${escapeHtml(d.dueLocal)}"
-          aria-label="Parsed due date and time"
-        />
-        <select class="select-input draft-course" aria-label="Subject">
-          ${buildCourseSelectHtml(d.courseId)}
-        </select>
-        <button type="button" class="parsed-remove-btn" data-remove-idx="${idx}" title="Remove this task" aria-label="Remove parsed task">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
-      </div>
-    `
-    )
-    .join("");
-}
-
-async function saveParsedDrafts() {
-  const rows = [...el.parsedList.querySelectorAll(".parsed-row")];
-  const payloadTasks = [];
-
-  for (const row of rows) {
-    const title = row.querySelector(".draft-title").value.trim();
-    const dueLocal = row.querySelector(".draft-due").value;
-    const courseSelect = row.querySelector(".draft-course");
-    const courseId = courseSelect.value || null;
-    const matchedCourse = courseId
-      ? state.courses.find((c) => String(c.id) === String(courseId))
-      : null;
-    const courseName = matchedCourse ? matchedCourse.name : "";
-    if (!title) continue;
-    payloadTasks.push({
-      title,
-      due_at: fromLocalDateTimeInput(dueLocal),
-      course_id: courseId,
-      course_name: courseName,
-      notes: "",
-    });
-  }
-
-  if (!payloadTasks.length) {
-    showToast("Add a task title first", "Type or paste at least one homework task.", "today");
-    return;
-  }
-
-  el.saveParsedBtn.disabled = true;
   try {
-    await apiFetch("/api/tasks", {
+    const res = await apiFetch("/api/tasks/smart-add", {
       method: "POST",
-      body: JSON.stringify({ tasks: payloadTasks }),
+      body: JSON.stringify({ text }),
     });
-    collapseQuickAdd({ clear: true });
-    await loadDashboard();
-    showToast(
-      payloadTasks.length === 1 ? "Task added" : `${payloadTasks.length} tasks added`,
-      payloadTasks[0].title,
-      "success"
-    );
+
+    el.quickPasteInput.value = "";
+    el.quickPasteInput.style.height = "30px";
+
+    if (res.dashboard) {
+      applyDashboardData(res.dashboard);
+    } else {
+      await loadDashboard();
+    }
+
+    // Ensure newly added tasks are visible if the user was on Completed or Overdue
+    if (state.activeView === "completed" || state.activeView === "overdue") {
+      setActiveView("upcoming");
+    }
+
+    const created = res.created || [];
+    const subjects = [...new Set(created.map((c) => c.subject).filter(Boolean))];
+    const countLabel = created.length === 1 ? "Added 1 task" : `Added ${created.length} tasks`;
+    const title = subjects.length ? `${countLabel} · ${subjects.join(", ")}` : countLabel;
+    const body =
+      created.length === 1
+        ? `${created[0].title}${created[0].estimated_minutes ? ` · ${formatEstimateLabel(created[0].estimated_minutes)}` : ""}`
+        : created.map((c) => c.title).slice(0, 3).join(" · ");
+
+    showToast(title, body, "success");
   } catch (err) {
-    showToast("Could not save task", err.message, "overdue");
-    el.saveParsedBtn.disabled = false;
+    showToast("Could not add task", err.message, "overdue");
+  } finally {
+    state.smartAdding = false;
+    el.quickAddBar.classList.remove("is-parsing");
+    el.quickPasteInput.disabled = false;
+    el.smartAddBtnLabel.textContent = "Add";
+    el.smartAddBtn.disabled = !el.quickPasteInput.value.trim();
+    el.quickPasteInput.focus();
   }
 }
 
@@ -1983,7 +1903,6 @@ function bindEvents() {
   }
   el.retrySyncBtn.addEventListener("click", () => syncCanvas());
 
-  el.testNotifTopBtn.addEventListener("click", sendTestNotification);
   el.testNotifDrawerBtn.addEventListener("click", sendTestNotification);
   if (el.sendDiscordDigestBtn) {
     el.sendDiscordDigestBtn.addEventListener("click", sendTestDiscordDigest);
@@ -2131,27 +2050,19 @@ function bindEvents() {
     renderDashboard();
   });
 
-  // Expandable Quick-Add Bar
-  el.quickAddTrigger.addEventListener("click", expandQuickAdd);
-  el.quickPasteInput.addEventListener("input", updateQuickPastePreview);
+  // Smart Natural-Language Quick-Add
+  el.quickPasteInput.addEventListener("input", autoResizeQuickAdd);
   el.quickPasteInput.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && state.parsedDrafts.length) {
-      e.preventDefault();
-      saveParsedDrafts();
-    } else if (e.key === "Escape" && !el.quickPasteInput.value.trim()) {
-      e.preventDefault();
-      collapseQuickAdd({ clear: true });
+    if (e.key === "Enter" && !e.shiftKey) {
+      const val = el.quickPasteInput.value;
+      const isMultiLine = val.includes("\n");
+      if (!isMultiLine || e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        submitSmartQuickAdd();
+      }
     }
   });
-  el.clearPasteBtn.addEventListener("click", () => collapseQuickAdd({ clear: true }));
-  el.saveParsedBtn.addEventListener("click", saveParsedDrafts);
-  el.parsedList.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-remove-idx]");
-    if (!btn) return;
-    const idx = Number(btn.dataset.removeIdx);
-    state.parsedDrafts.splice(idx, 1);
-    renderParsedDrafts();
-  });
+  el.smartAddBtn.addEventListener("click", submitSmartQuickAdd);
 
   // Timeline delegated actions
   el.timeline.addEventListener("click", (e) => {

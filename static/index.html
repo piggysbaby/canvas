@@ -19,7 +19,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-ct3d-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
   <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-ct3d.png" />
-  <link rel="stylesheet" href="/styles.css?v=linear6" />
+  <link rel="stylesheet" href="/styles.css?v=linear7" />
 </head>
 <body>
   <div class="app-shell" id="appShell">
@@ -55,14 +55,6 @@
               <line x1="3" y1="10" x2="21" y2="10"></line>
             </svg>
             <span class="hide-sm">Calendar</span>
-          </button>
-
-          <button type="button" class="btn btn-subtle" id="testNotifTopBtn" title="Send a test desktop and in-app notification">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-            </svg>
-            <span class="hide-sm">Test Alert</span>
           </button>
 
           <button type="button" class="icon-btn notif-bell-btn" id="notifBellBtn" aria-label="Open notifications" title="Notifications & Discord Digest">
@@ -171,44 +163,29 @@
         </div>
       </section>
 
-      <!-- Sleek Single-Line Expandable Quick-Add Bar -->
-      <section class="quick-add-bar" id="quickAddBar" aria-label="Add custom task">
-        <button type="button" class="quick-add-trigger" id="quickAddTrigger" aria-expanded="false" aria-controls="quickAddComposer">
+      <!-- Smart Natural-Language Quick-Add Bar -->
+      <section class="quick-add-bar" id="quickAddBar" aria-label="Smart quick-add homework">
+        <div class="smart-add-row">
           <span class="quick-add-plus" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="5" x2="12" y2="19"></line>
-              <line x1="5" y1="12" x2="19" y2="12"></line>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
             </svg>
           </span>
-          <span class="quick-add-placeholder">Add custom task or paste homework notes…</span>
-          <span class="quick-add-hint hide-sm">Auto-parses dates &amp; subjects</span>
-        </button>
 
-        <div class="quick-add-composer hidden" id="quickAddComposer">
-          <div class="quick-paste-input-wrap">
-            <textarea
-              id="quickPasteInput"
-              rows="2"
-              placeholder='Type or paste a list — e.g. "Finish English essay draft by Thursday 5pm"'
-              aria-label="Paste homework tasks"
-            ></textarea>
-          </div>
+          <textarea
+            id="quickPasteInput"
+            class="smart-add-input"
+            rows="1"
+            placeholder='Add task or paste homework notes — e.g. "finish maths ch 4 questions by friday 45m"'
+            aria-label="Add custom task or paste homework notes"
+          ></textarea>
 
-          <!-- Live Editable Preview Area -->
-          <div class="parsed-preview hidden" id="parsedPreview">
-            <div class="parsed-preview-header">
-              <span class="parsed-count" id="parsedCount">1 task parsed</span>
-            </div>
-            <div class="parsed-list" id="parsedList"></div>
-          </div>
-
-          <div class="quick-add-footer">
-            <span class="shortcut-hint">Date-only defaults to 11:59 PM · <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to save</span>
-            <div class="quick-add-footer-actions">
-              <button type="button" class="btn btn-ghost btn-sm" id="clearPasteBtn">Cancel</button>
-              <button type="button" class="btn btn-primary btn-sm" id="saveParsedBtn" disabled>Save Task</button>
-            </div>
-          </div>
+          <button type="button" class="btn btn-subtle btn-sm smart-add-submit" id="smartAddBtn" disabled title="Parse and add task(s) (Enter)">
+            <svg class="smart-add-sparkle" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+            </svg>
+            <span id="smartAddBtnLabel">Add</span>
+          </button>
         </div>
       </section>
 

@@ -681,7 +681,7 @@ textarea.text-input {
   margin: 0;
 }
 
-/* ---------------- Single-Line Expandable Quick-Add Bar ---------------- */
+/* ---------------- Smart Natural-Language Quick-Add Bar ---------------- */
 .quick-add-bar {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -689,171 +689,87 @@ textarea.text-input {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.quick-add-bar.is-expanded {
+.quick-add-bar:focus-within {
   border-color: var(--border-strong);
   box-shadow: 0 0 0 2px var(--primary-soft);
 }
 
-.quick-add-trigger {
-  width: 100%;
-  height: 40px;
-  padding: 0 13px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  cursor: text;
-  text-align: left;
-  transition: background 0.14s ease, color 0.14s ease;
+.quick-add-bar.is-parsing {
+  border-color: var(--primary);
 }
 
-.quick-add-trigger:hover {
-  background: var(--row-hover);
-  color: var(--text-secondary);
+.smart-add-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 6px 8px 6px 12px;
 }
 
 .quick-add-plus {
-  width: 20px;
-  height: 20px;
+  margin-top: 4px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
-  color: var(--text-secondary);
+  color: var(--primary);
   display: grid;
   place-items: center;
   flex-shrink: 0;
 }
 
-.quick-add-placeholder {
+.smart-add-input {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.quick-add-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  opacity: 0.8;
-}
-
-.quick-add-composer {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-#quickPasteInput {
-  width: 100%;
-  resize: vertical;
-  min-height: 54px;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
+  min-height: 30px;
+  max-height: 180px;
+  padding: 5px 2px;
+  border: none;
+  background: transparent;
   color: var(--text);
   font-family: inherit;
   font-size: 13.5px;
   line-height: 1.45;
-  transition: border-color 0.14s ease;
+  resize: none;
+  overflow-y: hidden;
 }
 
-#quickPasteInput:focus {
+.smart-add-input:placeholder-shown {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.smart-add-input::placeholder {
+  color: var(--text-muted);
+}
+
+.smart-add-input:focus {
   outline: none;
-  border-color: var(--primary);
-  background: var(--surface);
 }
 
-.parsed-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-}
-
-.parsed-count {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--primary);
-}
-
-.parsed-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.parsed-row {
-  display: grid;
-  grid-template-columns: minmax(170px, 1.8fr) minmax(165px, 1.1fr) minmax(135px, 1fr) auto;
-  gap: 6px;
-  align-items: center;
-  padding: 7px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-}
-
-.parsed-row .text-input,
-.parsed-row .select-input {
-  width: 100%;
-  max-width: none;
-}
-
-.parsed-remove-btn {
-  width: 28px;
+.smart-add-submit {
+  margin-top: 1px;
+  flex-shrink: 0;
   height: 28px;
-  border-radius: var(--radius-xs);
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
+  padding: 0 10px;
+  font-weight: 500;
 }
 
-.parsed-remove-btn:hover {
-  background: var(--overdue-bg);
-  color: var(--overdue);
+.smart-add-submit:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
 }
 
-.quick-add-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+.smart-add-submit:not(:disabled):hover {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  color: #fff;
 }
 
-.shortcut-hint {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-kbd {
-  display: inline-block;
-  padding: 1px 4px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-}
-
-.quick-add-footer-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
+.quick-add-bar.is-parsing .smart-add-sparkle {
+  animation: spin 1s linear infinite;
 }
 
 /* ---------------- Flat Hairline Unified List ---------------- */
